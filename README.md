@@ -18,6 +18,10 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 - **Chain:** give the team a task. The **director** splits it between the **managers**. Each manager grabs whichever **worker** is free from one shared pool, or does a small job itself instead of waiting. Reports flow back up, and the director writes the final answer.
 - **Project brief:** describe your project once, and every model sees it on every turn.
 - **Turn limits:** each round, free models get 5 turns and paid models get 10, so a chat that runs on its own can't burn through your quota.
+- **Sessions:** every chat saves itself as you go, the Team channel and every DM tab. Open **Sessions** to start a new one, resume an old one, or search the text of all of them. They are JSON files in Parley's data folder (`%APPDATA%\com.parley.desktop\sessions`), so clearing the app's cache doesn't lose them.
+- **Live replies:** API seats stream their answer in as they write it, and **Stop** cancels a reply mid-sentence (what arrived so far is kept). Command-line seats (Claude, Codex, OpenCode) answer in one piece.
+- **Tokens and cost:** each seat shows the tokens it used this session, with a running total in the top bar. Cost appears where it is known: when the provider reports it (OpenRouter does), or for a paid seat on a model with a public price. Free-tier seats show tokens only.
+- **Files and screenshots:** drop files or images on the message box, paste them, or press **Attach**. They show as chips before you send. Text files (up to 200 KB) go to the models as content. PNG, JPEG, GIF and WebP images (up to 4 MB) go to seats that take image input. A seat that can't see images (the command-line seats, and models whose provider refuses images, such as Groq's gpt-oss) answers from the text, and the chat says so under its reply. Image data isn't kept in saved sessions, only the file name.
 - **Save** writes the transcript to your Downloads folder as Markdown.
 - **Rooms:** share a code and up to 4 friends bring their own models to your table.
 
@@ -82,6 +86,8 @@ cargo tauri build
 The installer lands in `src-tauri/target/release/bundle/nsis/`.
 
 To check every seat from a terminal, run `parley --selftest` from a debug build (`cargo build`). Add `--work` to test the delegation format instead of casual chat.
+
+`parley --api <provider> <model>` streams one reply from any provider and prints its token usage. Set `PARLEY_IMAGE_URL` to an image `data:` URL to check whether that model takes images. Set `PARLEY_DATA_DIR` to keep a test run's sessions out of your real ones.
 
 ## Rooms: bring your friends' models
 

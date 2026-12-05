@@ -3,14 +3,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     env,
-    io::Write,
-    path::PathBuf,
+    io::{BufRead, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     time::Duration,
 };
+use tauri::{Emitter, Manager};
 
 struct Seat {
     id: &'static str,
@@ -456,21 +458,146 @@ fn status_error(e: ureq::Error) -> String {
     }
 }
 
+#[derive(Serialize, Default, Debug, PartialEq)]
+struct Usage {
+    prompt: u64,
+    completion: u64,
+    /// Only when the provider reports it (OpenRouter does).
+    cost: Option<f64>,
+}
+
+#[derive(Serialize, Default, Debug)]
+struct Reply {
+    text: String,
+    usage: Option<Usage>,
+    /// The user pressed Stop; `text` is what arrived before that.
+    stopped: bool,
+    /// The provider refused the images, so the seat answered from the text alone.
+    images_dropped: bool,
+}
+
+fn usage_of(v: &Value) -> Option<Usage> {
+    // Groq puts it under x_groq in the last stream chunk.
+    let u = [&v["usage"], &v["x_groq"]["usage"]].into_iter().find(|u| u.is_object())?;
+    Some(Usage {
+        prompt: u["prompt_tokens"].as_u64().unwrap_or(0),
+        completion: u["completion_tokens"].as_u64().unwrap_or(0),
+        cost: u["cost"].as_f64(),
+    })
+}
+
+/// Live streaming: the stream id the page listens for, and where each new piece of text goes.
+type Live<'a> = Option<(&'a str, &'a dyn Fn(&str))>;
+
+// Stream ids the user pressed Stop on.
+static STOPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn is_stopped(id: &str) -> bool {
+    STOPPED.lock().map(|v| v.iter().any(|x| x == id)).unwrap_or(false)
+}
+
+#[tauri::command]
+fn stop_stream(id: String) {
+    if let Ok(mut v) = STOPPED.lock() {
+        v.push(id);
+        if v.len() > 200 {
+            v.drain(..100);
+        }
+    }
+}
+
+/// Read an OpenAI-style server-sent-events body. Falls back to a plain JSON reply for providers
+/// that ignore `stream`. Returns (text, usage, stopped).
+fn read_sse(r: impl BufRead, on_chunk: &dyn Fn(&str), stop: &dyn Fn() -> bool) -> Result<(String, Option<Usage>, bool), String> {
+    let (mut text, mut usage, mut raw, mut err) = (String::new(), None, String::new(), None);
+    for line in r.lines() {
+        if stop() {
+            return Ok((text, usage, true));
+        }
+        let Ok(line) = line else { break };
+        let Some(data) = line.strip_prefix("data:") else {
+            if !line.starts_with(':') && !line.starts_with("event:") {
+                raw.push_str(&line);
+            }
+            continue;
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        if let Some(e) = v["error"]["message"].as_str() {
+            err = Some(e.chars().take(200).collect::<String>());
+        }
+        if let Some(u) = usage_of(&v) {
+            usage = Some(u);
+        }
+        if let Some(d) = v["choices"][0]["delta"]["content"].as_str().filter(|d| !d.is_empty()) {
+            text.push_str(d);
+            on_chunk(d);
+        }
+    }
+    if text.is_empty() && !raw.trim().is_empty() {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+            usage = usage_of(&v);
+            err = err.or_else(|| v["error"]["message"].as_str().map(String::from));
+        }
+    }
+    match err {
+        Some(e) if text.is_empty() => Err(e),
+        _ => Ok((text, usage, false)),
+    }
+}
+
+const NO_IMAGES: &str = "\n\n(The human attached an image, but you can't see images. Say so if it matters.)";
+
 /// One chat-completions call. `provider_id` picks the key and any provider-specific headers.
-fn call_api(provider_id: &str, base: &str, model: &str, system: &str, user: &str) -> Result<String, String> {
+/// `images` are data: URLs sent as OpenAI-style image_url parts.
+fn call_api(provider_id: &str, base: &str, model: &str, system: &str, user: &str, images: &[String], live: Live) -> Result<Reply, String> {
     let key = if provider_id == "ollama" { None } else { Some(get_key(provider_id).ok_or("no key (add one in Keys)")?) };
     let secs = if provider_id == "ollama" { 180 } else { 120 };
-    let req = api_request("POST", &format!("{base}/chat/completions"), provider_id, key.as_deref(), secs);
-    let body = json!({
-        "model": model, "max_tokens": 4096, // free reasoning models burn tokens thinking first
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    });
-    let resp = match req.send_json(body) {
-        Ok(r) => r,
-        Err(e) => return Err(status_error(e)),
+    let (mut imgs, mut usage_opt) = (images, live.is_some());
+    let resp = loop {
+        let content = if imgs.len() < images.len() {
+            json!(format!("{user}{NO_IMAGES}"))
+        } else if imgs.is_empty() {
+            json!(user)
+        } else {
+            let mut parts = vec![json!({"type": "text", "text": user})];
+            parts.extend(imgs.iter().map(|u| json!({"type": "image_url", "image_url": {"url": u}})));
+            json!(parts)
+        };
+        let mut body = json!({
+            "model": model, "max_tokens": 4096, // free reasoning models burn tokens thinking first
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        });
+        if live.is_some() {
+            body["stream"] = json!(true);
+            if usage_opt {
+                body["stream_options"] = json!({"include_usage": true});
+            }
+        }
+        let req = api_request("POST", &format!("{base}/chat/completions"), provider_id, key.as_deref(), secs);
+        match req.send_json(body) {
+            Ok(r) => break r,
+            // A provider that rejects the request shape: first drop stream_options, then the images.
+            Err(ureq::Error::Status(400 | 415 | 422, _)) if usage_opt => usage_opt = false,
+            Err(ureq::Error::Status(400 | 415 | 422, _)) if !imgs.is_empty() => {
+                imgs = &[];
+                usage_opt = live.is_some();
+            }
+            Err(e) => return Err(status_error(e)),
+        }
     };
-    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
-    Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
+    let images_dropped = imgs.len() < images.len();
+    let (text, usage, stopped) = match live {
+        Some((id, emit)) => read_sse(std::io::BufReader::new(resp.into_reader()), emit, &|| is_stopped(id))?,
+        None => {
+            let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+            (v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string(), usage_of(&v), false)
+        }
+    };
+    Ok(Reply { text, usage, stopped, images_dropped })
 }
 
 // OpenCode config for chat seats: no shell, edits, web or search, no sub-agents, and no reads outside its own
@@ -592,15 +719,23 @@ fn clean(text: &str, name: &str) -> String {
 }
 
 fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>,
-                api: Option<&ApiSeat>, as_name: Option<&str>) -> Result<String, String> {
+                api: Option<&ApiSeat>, as_name: Option<&str>, images: &[String], live: Live) -> Result<Reply, String> {
     let topic: String = topic.chars().take(500).collect();
     let brief: String = brief.trim().chars().take(4000).collect();
+    // Images come from the page as data: URLs; anything else is dropped.
+    let images: Vec<String> = images.iter().filter(|u| u.starts_with("data:image/") && u.len() <= 8_000_000).take(4).cloned().collect();
+    let tidy = |mut r: Reply, name: &str| {
+        r.text = clean(&r.text, name);
+        if r.text.is_empty() && !r.stopped {
+            r.text = "(said nothing)".into();
+        }
+        r
+    };
     if let Some(a) = api {
         let base = base_for(&a.provider, a.base.as_deref())?;
         let name: String = a.name.chars().take(40).collect();
         let (system, user) = build_prompt(&name, &topic, &brief, history, others, work);
-        let text = clean(&call_api(&a.provider, &base, &a.model, &system, &user)?, &name);
-        return Ok(if text.is_empty() { "(said nothing)".into() } else { text });
+        return Ok(tidy(call_api(&a.provider, &base, &a.model, &system, &user, &images, live)?, &name));
     }
     let s = SEATS.iter().find(|s| s.id == seat).ok_or("unknown seat")?;
     if let Some(reason) = availability(s) {
@@ -610,15 +745,18 @@ fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &
     let name: String = as_name.map(|n| n.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '.').take(40).collect())
         .filter(|n: &String| !n.is_empty()).unwrap_or_else(|| s.name.to_string());
     let (system, user) = build_prompt(&name, &topic, &brief, history, others, work);
-    let raw = match s.base {
+    let reply = match s.base {
         Some(base) => {
             let model = if s.id == "ollama" { ollama_model() } else { s.model.to_string() };
-            call_api(s.id, base, &model, &system, &user)?
+            call_api(s.id, base, &model, &system, &user, &images, live)?
         }
-        None => call_cli(s, &system, &user)?,
+        // Command-line seats answer in one piece and can't see images.
+        None => {
+            let user = if images.is_empty() { user } else { format!("{user}{NO_IMAGES}") };
+            Reply { text: call_cli(s, &system, &user)?, images_dropped: !images.is_empty(), ..Default::default() }
+        }
     };
-    let text = clean(&raw, &name);
-    Ok(if text.is_empty() { "(said nothing)".into() } else { text })
+    Ok(tidy(reply, &name))
 }
 
 #[derive(Serialize)]
@@ -692,13 +830,127 @@ async fn seats() -> Vec<SeatInfo> {
 }
 
 #[tauri::command]
-async fn say(seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>, work: Option<Work>,
-             api: Option<ApiSeat>, as_name: Option<String>) -> Result<String, String> {
+async fn say(app: tauri::AppHandle, seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>,
+             work: Option<Work>, api: Option<ApiSeat>, as_name: Option<String>, images: Option<Vec<String>>,
+             stream: Option<String>) -> Result<Reply, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref(), api.as_ref(), as_name.as_deref())
+        // With a stream id, API seats send their reply to the page piece by piece as "parley-chunk" events.
+        let emit = |t: &str| {
+            if let Some(id) = &stream {
+                let _ = app.emit("parley-chunk", json!({"id": id, "text": t}));
+            }
+        };
+        let live: Live = stream.as_deref().map(|id| (id, &emit as &dyn Fn(&str)));
+        let r = say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref(), api.as_ref(), as_name.as_deref(),
+                             images.as_deref().unwrap_or(&[]), live);
+        if let (Some(id), Ok(mut v)) = (&stream, STOPPED.lock()) {
+            v.retain(|x| x != id);
+        }
+        r
     })
         .await
         .map_err(|e| e.to_string())?
+}
+
+// ---- Saved sessions: one JSON file per session in the app's data folder.
+// The page owns the format ({id, title, created, updated, team: [msg], dms: {seat: [msg]}, ...});
+// Rust only checks it is JSON, lists it and searches the message text.
+
+fn sessions_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    // PARLEY_DATA_DIR keeps test runs away from a real install's sessions.
+    let base = match env::var_os("PARLEY_DATA_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => app.path().app_data_dir().map_err(|e| e.to_string())?,
+    };
+    let dir = base.join("sessions");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn session_file(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || id.len() > 40 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("bad session id".into());
+    }
+    Ok(dir.join(format!("{id}.json")))
+}
+
+#[derive(Serialize)]
+struct SessionInfo {
+    id: String,
+    title: String,
+    updated: f64,
+    messages: usize,
+    /// Matching lines, when searching.
+    hits: Vec<String>,
+}
+
+fn write_session(dir: &Path, id: &str, data: &str) -> Result<(), String> {
+    if data.len() > 20_000_000 {
+        return Err("session is too big to save".into());
+    }
+    if !serde_json::from_str::<Value>(data).map_err(|e| e.to_string())?.is_object() {
+        return Err("session must be a JSON object".into());
+    }
+    let path = session_file(dir, id)?;
+    // Write then rename, so a crash mid-save never leaves half a file.
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn snippet(who: &str, text: &str, q: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let at = lower[..lower.find(q)?].chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let start = at.saturating_sub(40).min(chars.len());
+    let end = (at + q.chars().count() + 60).min(chars.len());
+    let mid: String = chars[start..end].iter().collect::<String>().replace('\n', " ");
+    Some(format!("{who}: {}{mid}{}", if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" }))
+}
+
+/// Every saved session, newest first. With a query, only those whose title or messages contain it.
+fn list_sessions(dir: &Path, query: &str) -> Vec<SessionInfo> {
+    let q = query.trim().to_lowercase();
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(v) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        let mut msgs: Vec<&Value> = v["team"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        if let Some(d) = v["dms"].as_object() {
+            msgs.extend(d.values().filter_map(|l| l.as_array()).flatten());
+        }
+        let title = v["title"].as_str().unwrap_or("Untitled").chars().take(80).collect::<String>();
+        let mut hits = Vec::new();
+        if !q.is_empty() {
+            hits = msgs.iter().filter_map(|m| snippet(m["who"].as_str().unwrap_or(""), m["text"].as_str()?, &q)).take(3).collect();
+            if hits.is_empty() && !title.to_lowercase().contains(&q) {
+                continue;
+            }
+        }
+        let id = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        out.push(SessionInfo { id, title, updated: v["updated"].as_f64().unwrap_or(0.0), messages: msgs.len(), hits });
+    }
+    out.sort_by(|a, b| b.updated.total_cmp(&a.updated));
+    out
+}
+
+#[tauri::command]
+fn session_save(app: tauri::AppHandle, id: String, data: String) -> Result<(), String> {
+    write_session(&sessions_dir(&app)?, &id, &data)
+}
+
+#[tauri::command]
+fn sessions(app: tauri::AppHandle, query: String) -> Result<Vec<SessionInfo>, String> {
+    Ok(list_sessions(&sessions_dir(&app)?, &query))
+}
+
+#[tauri::command]
+fn session_load(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    std::fs::read_to_string(session_file(&sessions_dir(&app)?, &id)?).map_err(|_| "that session is gone".into())
 }
 
 #[tauri::command]
@@ -723,7 +975,11 @@ fn main() {
         let brief = env::var("PARLEY_BRIEF").unwrap_or_default();
         let ask = env::var("PARLEY_ASK").unwrap_or_else(|_| "thoughts?".into());
         let history = vec![Msg { who: "You".into(), text: ask }];
-        println!("reply: {:?}", say_blocking("", "pineapple on pizza", &brief, &history, &["Claude".into()], None, Some(&seat), None));
+        // PARLEY_IMAGE_URL (a data: URL) tests image input; the reply streams to stdout as it arrives.
+        let images: Vec<String> = env::var("PARLEY_IMAGE_URL").into_iter().collect();
+        let print = |t: &str| { print!("{t}"); let _ = std::io::stdout().flush(); };
+        let r = say_blocking("", "pineapple on pizza", &brief, &history, &["Claude".into()], None, Some(&seat), None, &images, Some(("cli", &print)));
+        println!("\nreply: {r:?}");
         return;
     }
     // `parley --selftest` asks every available seat one question and prints the replies.
@@ -741,8 +997,8 @@ fn main() {
                     task: "The human gave the team this task:\nName the shop and plan its opening week.\n\nYour managers: Gemini, Groq. \
                            Split the task into one clear assignment per manager. Reply ONLY with one line per manager, like:\n@Gemini: their assignment".into(),
                 });
-                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref(), None, None);
-                println!("{:<10} {:>5.1}s  {:?}", s.id, t.elapsed().as_secs_f32(), r.map(|t| t.chars().take(120).collect::<String>()));
+                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref(), None, None, &[], None);
+                println!("{:<10} {:>5.1}s  {:?}", s.id, t.elapsed().as_secs_f32(), r.map(|r| r.text.chars().take(120).collect::<String>()));
             })
         }).collect();
         handles.into_iter().for_each(|h| { let _ = h.join(); });
@@ -755,7 +1011,6 @@ fn main() {
                 let (x, y) = p.split_once(',')?;
                 Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
             }) {
-                use tauri::Manager;
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
                 }
@@ -764,7 +1019,8 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            seats, say, save, providers, set_key, list_models, detect, list_files, read_file, write_file, run_command
+            seats, say, save, providers, set_key, list_models, detect, list_files, read_file, write_file, run_command,
+            stop_stream, session_save, sessions, session_load
         ])
         .run(tauri::generate_context!())
         .expect("error while running Parley");
@@ -821,6 +1077,57 @@ mod tests {
             assert!(confined(&root, "link.txt").is_err());
             assert!(write_file(root.clone(), "link.txt".into(), "x".into()).is_err());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_streamed_replies() {
+        use std::cell::RefCell;
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}
+
+: keep-alive
+data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}
+
+data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"cost\":0.0001}}
+
+data: [DONE]
+";
+        let got = RefCell::new(String::new());
+        let (text, usage, stopped) = read_sse(sse.as_bytes(), &|t| got.borrow_mut().push_str(t), &|| false).unwrap();
+        assert_eq!((text.as_str(), got.into_inner().as_str(), stopped), ("Hello", "Hello", false));
+        assert_eq!(usage, Some(Usage { prompt: 12, completion: 3, cost: Some(0.0001) }));
+        // Groq's usage lives under x_groq; a provider that ignores `stream` sends plain JSON.
+        let groq = "data: {\"choices\":[{\"delta\":{}}],\"x_groq\":{\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}}
+";
+        assert_eq!(read_sse(groq.as_bytes(), &|_| {}, &|| false).unwrap().1.unwrap().prompt, 5);
+        let plain = "{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}";
+        assert_eq!(read_sse(plain.as_bytes(), &|_| {}, &|| false).unwrap().0, "hi");
+        assert!(read_sse("data: {\"error\":{\"message\":\"bad model\"}}
+".as_bytes(), &|_| {}, &|| false).is_err());
+        // Stop ends the read and keeps what arrived.
+        assert!(read_sse(sse.as_bytes(), &|_| {}, &|| true).unwrap().2);
+    }
+
+    #[test]
+    fn sessions_save_list_and_search() {
+        let dir = env::temp_dir().join(format!("parley-sessions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = json!({"title": "Pizza names", "updated": 2.0,
+            "team": [{"who": "You", "text": "name the shop"}, {"who": "gemini.me", "text": "Call it Pineapple Express"}],
+            "dms": {"groq": [{"who": "groq.me", "text": "Ödd unicode first, then the word Pineapple"}]}});
+        write_session(&dir, "s1", &a.to_string()).unwrap();
+        write_session(&dir, "s2", &json!({"title": "Other", "updated": 3.0, "team": []}).to_string()).unwrap();
+        assert!(write_session(&dir, "../evil", "{}").is_err());
+        assert!(write_session(&dir, "s3", "not json").is_err());
+        let all = list_sessions(&dir, "");
+        assert_eq!(all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s2", "s1"]);
+        assert_eq!(all[1].messages, 3);
+        let hits = list_sessions(&dir, "PINEAPPLE");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].hits.len(), 2);
+        assert!(hits[0].hits[0].starts_with("gemini.me: Call it Pineapple"));
+        assert_eq!(list_sessions(&dir, "pizza").len(), 1);  // title match
+        assert!(list_sessions(&dir, "nothing like this").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
