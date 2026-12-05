@@ -1,0 +1,6 @@
+/src-tauri/target/
+/src-tauri/gen/
+/*.png
+/mock.html
+.env
+*.log

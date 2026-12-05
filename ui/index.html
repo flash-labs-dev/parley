@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Parley</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0f0e0d; --panel: #171513; --raised: #1f1c19; --line: #2c2824;
+    --text: #ede6dc; --dim: #9a9086; --faint: #8f867c; --accent: #e8a35c; --bad: #e07a6a;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 "IBM Plex Sans", system-ui, sans-serif;
+    height: 100vh; display: grid; grid-template-rows: 60px 1fr; overflow: hidden;
+  }
+  .mono { font-family: "IBM Plex Mono", monospace; }
+  button { font: inherit; }
+
+  header { display: flex; align-items: center; gap: 24px; padding: 0 24px; border-bottom: 1px solid var(--line); }
+  .brand { font-family: Newsreader, serif; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand span { color: var(--accent); }
+  .seg { display: flex; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+  .seg button { all: unset; padding: 6px 16px; border-radius: 7px; color: var(--dim); font-weight: 500; font-size: 13px; cursor: pointer; }
+  .seg button.on { background: #34302b; color: var(--text); box-shadow: 0 1px 2px #0008; }
+  .seg button:focus-visible, .go:focus-visible, .ghost:focus-visible, .seat:focus-visible, .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .spacer { flex: 1; }
+  .meta { display: flex; align-items: center; gap: 18px; color: var(--dim); font-size: 12.5px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #4fc3a1; }
+  [hidden] { display: none !important; }
+
+  main { display: grid; grid-template-columns: 1fr 540px; min-height: 0; }
+
+  .stage { position: relative; display: grid; place-items: center; border-right: 1px solid var(--line);
+    background: radial-gradient(circle at 50% 48%, #221d18 0%, var(--bg) 62%); }
+  .table { position: relative; width: 500px; height: 500px; }
+  .wood {
+    position: absolute; inset: 118px; border-radius: 50%;
+    background: radial-gradient(circle at 40% 35%, #2b241e, #1a1613 70%);
+    border: 1px solid #3a3129; box-shadow: inset 0 2px 30px #0009, 0 30px 60px -20px #000;
+    display: grid; place-items: center; text-align: center; padding: 30px;
+  }
+  .topic-label { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+  .topic { font-family: Newsreader, serif; font-size: 20px; line-height: 1.3; margin-top: 8px;
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .topic.empty { color: var(--faint); }
+  .turn { margin-top: 14px; font-size: 12px; color: var(--dim); }
+  .seat {
+    all: unset; position: absolute; width: 132px; transform: translate(-50%, -50%); cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; border-radius: 12px;
+  }
+  .avatar {
+    width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center;
+    font-family: Newsreader, serif; font-size: 22px; font-weight: 600; color: #120f0c;
+    background: var(--c); position: relative; box-shadow: 0 6px 14px -6px #000c;
+    transition: transform .15s ease-out;
+  }
+  .seat:hover .avatar { transform: scale(1.05); }
+  .seat.off .avatar { background: #2a2622; color: var(--faint); box-shadow: none; }
+  .seat.target .avatar { outline: 2px solid var(--text); outline-offset: 4px; }
+  .seat.speaking .avatar::after {
+    content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 2px solid var(--c);
+    animation: pulse 1.6s ease-out infinite;
+  }
+  @keyframes pulse { from { transform: scale(.94); opacity: .9 } to { transform: scale(1.18); opacity: 0 } }
+  .name { font-weight: 600; font-size: 13.5px; }
+  .model { font-size: 11px; color: var(--faint); max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state { font-size: 11px; color: var(--dim); }
+  .seat.speaking .state { color: var(--c); }
+  .seat.off .name { color: var(--faint); }
+  .seat.broken .state { color: var(--bad); }
+
+  .stage-foot { position: absolute; bottom: 20px; left: 24px; right: 24px; display: flex; justify-content: space-between; color: var(--faint); font-size: 12px; }
+
+  .chat { min-width: 0; display: grid; grid-template-rows: 1fr auto; grid-template-columns: minmax(0, 1fr); min-height: 0; background: var(--panel); }
+  .log { overflow: auto; padding: 22px 26px; display: flex; flex-direction: column; gap: 18px; }
+  .empty-log { margin: auto; text-align: center; color: var(--faint); max-width: 300px; }
+  .empty-log b { display: block; font-family: Newsreader, serif; font-size: 20px; color: var(--text); font-weight: 500; margin-bottom: 6px; }
+  .msg { display: grid; grid-template-columns: 30px 1fr; gap: 12px; }
+  .mini { width: 30px; height: 30px; border-radius: 50%; background: var(--c); display: grid; place-items: center; color: #120f0c;
+    font-family: Newsreader, serif; font-weight: 600; font-size: 13px; }
+  .who { display: flex; align-items: baseline; gap: 8px; }
+  .who b { font-weight: 600; color: var(--c); }
+  .who span { font-size: 11px; color: var(--faint); }
+  .body { color: #ddd5ca; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.error .body { color: var(--bad); font-size: 12.5px; }
+  .at { color: var(--accent); font-weight: 500; }
+  .msg.you .mini { background: #3a342e; color: var(--text); }
+  .msg.you .who b { color: var(--text); }
+  .typing { display: flex; gap: 4px; padding-top: 8px; }
+  .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); opacity: .4; animation: blink 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay: .2s } .typing i:nth-child(3) { animation-delay: .4s }
+  @keyframes blink { 50% { opacity: 1 } }
+  .divider { text-align: center; font-size: 11px; color: var(--faint); letter-spacing: .1em; text-transform: uppercase; }
+
+  .composer { min-width: 0; border-top: 1px solid var(--line); padding: 14px 18px 16px; }
+  .box { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .box:focus-within { border-color: #4a423a; }
+  textarea { all: unset; color: var(--text); min-height: 21px; max-height: 120px; overflow-y: auto; white-space: pre-wrap; field-sizing: content; }
+  textarea::placeholder { color: var(--faint); }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .chips { display: flex; gap: 6px; overflow: hidden; flex: 1; min-width: 0; mask-image: linear-gradient(to right, #000 82%, transparent); }
+  .chip { all: unset; cursor: pointer; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
+    color: var(--dim); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .chip:hover { color: var(--text); border-color: #4a423a; }
+  .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  .go { all: unset; background: var(--accent); color: #1a120a; font-weight: 600; font-size: 13px; padding: 7px 16px; border-radius: 8px; cursor: pointer; }
+  .go:disabled { opacity: .45; cursor: default; }
+  .ghost { all: unset; color: var(--dim); font-size: 13px; padding: 7px 8px; cursor: pointer; }
+  .ghost:hover { color: var(--text); }
+  .brief-btn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; color: var(--dim);
+    background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+  .brief-btn:hover { color: var(--text); }
+  .brief-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .brief-btn i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+  .brief-btn.set i { background: var(--accent); }
+  dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px 24px; width: 560px; box-shadow: 0 30px 80px -20px #000; }
+  dialog::backdrop { background: #0009; }
+  dialog h2 { font-family: Newsreader, serif; font-weight: 600; font-size: 22px; }
+  dialog p { color: var(--dim); font-size: 13px; margin: 4px 0 14px; }
+  dialog textarea { box-sizing: border-box; display: block; width: 100%; min-height: 150px; background: var(--raised); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; line-height: 1.5; field-sizing: fixed; }
+  dialog textarea:focus { border-color: #4a423a; }
+  .dlg-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .lines line { stroke: #3a3129; stroke-width: 1.5; }
+  .table.chain .wood { display: none; }
+  .tier { margin-left: 6px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line);
+    font-family: "IBM Plex Sans", sans-serif; font-size: 9.5px; font-weight: 500; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--dim); vertical-align: 2px; }
+  .tier.paid { color: var(--accent); border-color: #5a4430; }
+  .pool-label { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; fill: var(--faint); }
+  .rounds { font-family: "IBM Plex Mono", monospace; color: var(--dim); }
+  .team-row { display: grid; grid-template-columns: 30px 96px 1fr auto 120px; align-items: center; gap: 10px;
+    padding: 8px 0; border-top: 1px solid var(--line); }
+  .team-row:first-child { border-top: 0; }
+  .team-row .model { font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .team-row select { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 10px; font: inherit; font-size: 13px; }
+  .team-row select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Par<span>ley</span></div>
+  <div class="seg" role="tablist">
+    <button data-mode="auto">Auto</button>
+    <button data-mode="group">Group</button>
+    <button data-mode="direct">Direct</button>
+    <button data-mode="chain">Chain</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="meta">
+    <button class="brief-btn" id="briefBtn"><i></i>Project brief</button>
+    <button class="brief-btn" id="teamBtn">Team</button>
+    <span class="rounds" id="rounds"></span>
+    <span class="pill"><span class="dot"></span><span id="seated"></span></span>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="table" id="table">
+      <svg class="lines" id="lines" viewBox="0 0 500 500"></svg>
+      <div class="wood"><div>
+        <div class="topic-label">Tonight's topic</div>
+        <div class="topic" id="topic"></div>
+        <div class="turn" id="floor"></div>
+      </div></div>
+    </div>
+    <div class="stage-foot"><span id="hint"></span><span id="setup"></span></div>
+  </section>
+
+  <section class="chat">
+    <div class="log" id="log"></div>
+    <div class="composer">
+      <div class="box">
+        <textarea id="input" rows="1"></textarea>
+        <div class="row">
+          <div class="chips" id="chips"></div>
+          <button class="ghost" id="save">Save</button>
+          <button class="ghost" id="clear">Clear</button>
+          <button class="ghost" id="stop">Stop</button>
+          <button class="go" id="send">Send</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="briefDlg">
+  <h2>Project brief</h2>
+  <p>Explain the project. Every AI at the table sees this on every turn.</p>
+  <textarea id="briefText" placeholder="Example: a medieval tower defense game on Roblox. Players place towers, earn gold per wave, and unlock upgrades."></textarea>
+  <div class="dlg-row">
+    <button class="ghost" id="briefClear">Clear</button>
+    <button class="ghost" id="briefCancel">Cancel</button>
+    <button class="go" id="briefSave">Save</button>
+  </div>
+</dialog>
+
+<dialog id="teamDlg">
+  <h2>Team</h2>
+  <p>One director, managers under it, and one shared pool of workers. A manager grabs whichever worker is free,
+     a worker serves one manager at a time, and a manager can do a small job itself instead of waiting.
+     Each round, free models get 5 turns and paid models get 10.</p>
+  <div id="teamRows"></div>
+  <div class="dlg-row"><button class="go" id="teamDone">Done</button></div>
+</dialog>
+
+<script>
+const invoke = window.__TAURI__.core.invoke;
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const clock = () => new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const NL = String.fromCharCode(10);
+
+let seats = [], mode = 'auto', running = false, topic = '', target = null;
+const busy = new Set();   // seats waiting on a reply right now
+let serving = {};          // worker id -> manager name it is working for
+let brief = localStorage.rtBrief || '';
+let log = [];   // {id (null = you, 'div' = divider), who, text, time, error, role}
+let used = {};  // turns each seat has taken this round
+const off = new Set(JSON.parse(localStorage.rtOff || '["ollama"]'));  // local models use the GPU, off by default
+const roles = Object.assign({claude: 'director', codex: 'manager', opencode: 'manager'}, JSON.parse(localStorage.rtRoles2 || '{}'));
+const roleOf = id => roles[id] || 'worker';
+
+const active = () => seats.filter(s => !s.unavailable && !off.has(s.id));
+const seatOf = id => seats.find(s => s.id === id);
+const cap = s => s.paid ? 10 : 5;
+const left = s => cap(s) - (used[s.id] || 0);
+const canSpeak = s => left(s) > 0;
+const newRound = () => { used = {}; };
+
+function mentions(text) {
+  const names = [...text.matchAll(/@(\w+)/g)].map(m => m[1].toLowerCase());
+  return active().filter(s => names.includes(s.name.toLowerCase()));
+}
+
+async function ask(id, work = null, label = null) {
+  const s = seatOf(id);
+  used[id] = (used[id] || 0) + 1;
+  busy.add(id); render();
+  const history = log.filter(m => m.id !== 'div' && !m.error).map(m => ({who: m.who, text: m.text}));
+  const others = active().filter(o => o.id !== id).map(o => o.name);
+  let res;
+  try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work})}; }
+  catch (e) { res = {error: String(e)}; }
+  busy.delete(id);
+  log.push({id, who: s.name, time: clock(), role: label || (work ? work.role : null),
+            text: res.error || res.text, error: !!res.error});
+  render();
+  return res.error ? null : res.text;
+}
+
+// Next speaker: whoever the last message @pinged, else round-robin after the last speaker.
+// Seats that used up their turns this round are skipped.
+function pickNext() {
+  const act = active().filter(canSpeak);
+  if (!act.length) return null;
+  const last = [...log].reverse().find(m => m.id !== 'div');
+  if (last) {
+    // Your pings always steer. An AI's ping only steers if the pinged seat hasn't spoken in the
+    // last 3 turns, so two AIs can't @ each other back and forth forever.
+    const recent = log.filter(m => m.id && m.id !== 'div').slice(-3).map(m => m.id);
+    const pinged = mentions(last.text).filter(s => canSpeak(s) && s.id !== last.id && (!last.id || !recent.includes(s.id)));
+    if (pinged.length) return pinged[0];
+  }
+  const all = active();
+  const lastAi = [...log].reverse().find(m => m.id && m.id !== 'div');
+  const start = lastAi ? all.findIndex(s => s.id === lastAi.id) : -1;
+  for (let k = 1; k <= all.length; k++) {
+    const s = all[(start + k) % all.length];
+    if (canSpeak(s)) return s;
+  }
+  return null;
+}
+
+async function runAuto() {
+  newRound(); running = true; render();
+  let fails = 0;
+  while (running) {
+    const s = pickNext();
+    if (!s) break;  // everyone is out of turns: round over
+    fails = (await ask(s.id)) === null ? fails + 1 : 0;
+    if (fails >= 3) break;  // stop burning turns when everyone is erroring
+  }
+  if (!pickNext()) log.push({id: 'div', text: 'Round over · everyone used their turns'});
+  running = false; render();
+}
+
+// ---- Delegation chain: one director, managers, and ONE shared pool of workers ----
+// A worker serves one manager at a time. A manager grabs whichever worker is free, or
+// does a small job itself instead of waiting.
+
+function team() {
+  const act = active();
+  const director = act.find(s => roleOf(s.id) === 'director') || act.find(s => s.paid) || act[0];
+  const rest = act.filter(s => s !== director);
+  const managers = rest.filter(s => roleOf(s.id) === 'manager');
+  const workers = rest.filter(s => roleOf(s.id) !== 'manager');
+  return {director, managers, workers};
+}
+
+// Read "@Name: assignment" lines (continuation lines belong to the line above).
+function assignments(text, group) {
+  const out = {}; let cur = null;
+  for (const line of text.split(NL)) {
+    const m = line.match(/^\s*[-*]?\s*@?([\w-]+)\s*[:\-–]\s*(.*)$/);
+    const s = m && group.find(g => g.name.toLowerCase() === m[1].toLowerCase());
+    if (s) { cur = s.id; out[cur] = m[2]; }
+    else if (cur && line.trim()) out[cur] += NL + line.trim();
+  }
+  if (!Object.keys(out).length) group.forEach(g => { out[g.id] = text; });  // couldn't parse: everyone gets the whole thing
+  return out;
+}
+
+// Shared worker pool. take() resolves to a free worker (waiting if all are busy),
+// or null when nobody has turns left or the run was stopped.
+function makePool(workers) {
+  const free = [...workers], waiting = [];
+  const anyLeft = () => workers.some(canSpeak);
+  return {
+    size: workers.length,
+    take() {
+      const i = free.findIndex(canSpeak);
+      if (i >= 0) return Promise.resolve(free.splice(i, 1)[0]);
+      if (!running || !anyLeft()) return Promise.resolve(null);
+      return new Promise(r => waiting.push(r));
+    },
+    give(w) {
+      if (running && waiting.length && canSpeak(w)) return waiting.shift()(w);
+      free.push(w);
+      if (!running || !anyLeft()) waiting.splice(0).forEach(r => r(null));
+    },
+  };
+}
+
+async function work(s, role, task, label = role) {
+  if (!running) return null;
+  if (!canSpeak(s)) {
+    log.push({id: s.id, who: s.name, role: label, text: 'Out of turns this round, skipped.', time: clock(), error: true});
+    render(); return null;
+  }
+  return ask(s.id, {role, task}, label);
+}
+
+async function runManager(m, a, d, pool) {
+  if (!a || !running) return null;
+  const plan = await work(m, 'manager',
+    `Your assignment from ${d.name} (director):${NL}${a}${NL}${NL}` +
+    `There is a shared pool of ${pool.size} worker AIs (free models). Another manager uses the same pool, so you may have to wait for one. ` +
+    `Either split the assignment into 1 to 3 independent pieces, one line each starting with "- ", ` +
+    `or, if it is quick enough to do yourself, reply with "SELF:" followed by the finished work.`);
+  if (!plan) return null;
+  const pieces = plan.split(NL).map(l => l.match(/^\s*[-*•]\s+(.+)/)).filter(Boolean).map(x => x[1]).slice(0, 3);
+  if (/^\s*SELF:/i.test(plan) || !pieces.length || !pool.size) return plan.replace(/^\s*SELF:\s*/i, '');  // did it itself
+  const results = await Promise.all(pieces.map(async piece => {
+    const w = await pool.take();
+    if (!w) return null;
+    serving[w.id] = m.name;
+    try {
+      const r = await work(w, 'worker', `Your piece from ${m.name} (your manager):${NL}${piece}${NL}${NL}Do it. Reply with the finished result only, under 200 words.`, `worker for ${m.name}`);
+      return r && `${w.name}: ${r}`;
+    } finally { delete serving[w.id]; pool.give(w); }
+  }));
+  return work(m, 'manager',
+    `Your assignment was:${NL}${a}${NL}${NL}Your workers reported:${NL}${results.filter(Boolean).join(NL + NL) || '(nothing came back)'}${NL}${NL}` +
+    `Write a short report for ${d.name} that combines their work. Under 150 words.`);
+}
+
+async function runChain(task) {
+  newRound(); running = true; topic = task; serving = {};
+  log.push({id: 'div', text: `Chain · ${clock()}`});
+  log.push({id: null, who: 'You', text: task, time: clock()});
+  const {director: d, managers, workers} = team();
+  if (!d) { running = false; return render(); }
+  if (!managers.length) {
+    await work(d, 'director', `The human gave you this task:${NL}${task}${NL}${NL}You have no managers, so do it yourself. Under 250 words.`);
+    running = false; return render();
+  }
+  const names = managers.map(m => m.name);
+  const plan = await work(d, 'director',
+    `The human gave the team this task:${NL}${task}${NL}${NL}Your managers: ${names.join(', ')}. They share a pool of ${workers.length} worker AIs. ` +
+    `Split the task into one clear assignment per manager. Reply ONLY with one line per manager, like:${NL}@${names[0]}: their assignment`);
+  if (plan) {
+    const asg = assignments(plan, managers);
+    const pool = makePool(workers);
+    const reports = await Promise.all(managers.map(m => runManager(m, asg[m.id], d, pool).then(r => r && `${m.name}: ${r}`)));
+    await work(d, 'director',
+      `The human's task:${NL}${task}${NL}${NL}Your managers reported:${NL}${reports.filter(Boolean).join(NL + NL) || '(no reports)'}${NL}${NL}` +
+      `Write the final answer for the human. Under 250 words.`);
+  }
+  running = false; render();
+}
+
+async function send() {
+  const box = $('#input'), text = box.value.trim();
+  if (busy.size && mode !== 'auto') return;
+  if (!text) { if (mode === 'auto' && !running && topic) { log.push({id: 'div', text: `Auto · ${clock()}`}); runAuto(); } return; }
+  if (mode === 'chain') { if (running) return; box.value = ''; return runChain(text); }
+  box.value = '';
+  if (mode === 'auto' && !running) {
+    topic = text;
+    log.push({id: 'div', text: `Auto · ${clock()}`});
+    return runAuto();
+  }
+  if (!topic) topic = text;
+  log.push({id: null, who: 'You', text, time: clock()});
+  render();
+  if (mode === 'auto') return;  // the running loop sees it; an @ping steers the next speaker
+  newRound();
+  let who;
+  if (mode === 'direct') {
+    if (!target || !active().some(s => s.id === target)) target = active()[0]?.id;
+    who = target ? [seatOf(target)] : [];
+  } else {
+    who = mentions(text);
+    if (!who.length) who = active();
+  }
+  running = true; render();
+  for (const s of who) { if (!running) break; if (canSpeak(s)) await ask(s.id); }
+  running = false; render();
+}
+
+function fmt(text) {
+  return esc(text).replace(/@(\w+)/g, (m, n) => seats.some(s => s.name.toLowerCase() === n.toLowerCase()) ? `<span class="at">${m}</span>` : m);
+}
+
+// Seat positions: a circle, or in Chain mode a triangle (director top, managers middle, workers bottom).
+function positions() {
+  const pos = {};
+  if (mode !== 'chain') {
+    seats.forEach((s, i) => {
+      const a = (-90 + i * 360 / seats.length) * Math.PI / 180;
+      pos[s.id] = [250 + 220 * Math.cos(a), 250 + 220 * Math.sin(a)];
+    });
+    return pos;
+  }
+  const rows = {director: [], manager: [], worker: []};
+  seats.forEach(s => rows[roleOf(s.id)].push(s));
+  [['director', 30], ['manager', 200], ['worker', 410]].forEach(([r, y]) => {
+    const n = rows[r].length, gap = n > 1 ? Math.min(150, 470 / (n - 1)) : 0;
+    rows[r].forEach((s, i) => { pos[s.id] = [250 + (i - (n - 1) / 2) * gap, y]; });
+  });
+  return pos;
+}
+
+function render() {
+  document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  const act = active();
+  $('#seated').textContent = `${act.length} of ${seats.length} seated`;
+  const turnsLeft = act.reduce((n, s) => n + Math.max(0, left(s)), 0);
+  $('#rounds').textContent = running ? `${turnsLeft} turns left this round` : '';
+  $('#briefBtn').classList.toggle('set', !!brief);
+  $('#briefBtn').title = brief || 'No brief yet';
+  $('#table').classList.toggle('chain', mode === 'chain');
+
+  // seats
+  const pos = positions();
+  document.querySelectorAll('.seat').forEach(e => e.remove());
+  seats.forEach(s => {
+    const el = document.createElement('button');
+    const isOff = s.unavailable || off.has(s.id);
+    el.className = 'seat' + (isOff ? ' off' : '') + (s.unavailable ? ' broken' : '') + (busy.has(s.id) ? ' speaking' : '')
+      + (mode === 'direct' && target === s.id && !isOff ? ' target' : '');
+    el.style.cssText = `left:${pos[s.id][0]}px;top:${pos[s.id][1]}px;--c:${s.color}`;
+    const state = s.unavailable ? s.unavailable : off.has(s.id) ? 'off' : busy.has(s.id) ? (serving[s.id] ? `working for ${serving[s.id]}` : 'thinking')
+      : mode === 'direct' && target === s.id ? 'talking to you' : mode === 'chain' ? roleOf(s.id) : 'listening';
+    const turnsLeft = isOff ? '' : ` · ${left(s)}/${cap(s)} left`;
+    el.innerHTML = `<div class="avatar">${s.letter}</div><div class="name">${esc(s.name)}<span class="tier${s.paid ? ' paid' : ''}">${s.paid ? 'paid' : 'free'}</span></div>
+      <div class="model mono" title="${esc(s.model)}">${esc(s.model)}</div>
+      <div class="state">${esc(state)}${turnsLeft}</div>`;
+    el.title = s.unavailable ? `Needs setup: ${s.unavailable}` : '';
+    el.onclick = () => {
+      if (s.unavailable) return;
+      if (mode === 'direct') { off.delete(s.id); target = s.id; }
+      else off.has(s.id) ? off.delete(s.id) : off.add(s.id);
+      localStorage.rtOff = JSON.stringify([...off]);
+      render();
+    };
+    $('#table').appendChild(el);
+  });
+
+  // reporting lines in Chain mode
+  let lines = '';
+  if (mode === 'chain' && act.length) {
+    const {director: d, managers, workers} = team();
+    const L = (x1, y1, x2, y2) => { lines += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; };
+    const busY = 335;
+    const [dx, dy] = pos[d.id];
+    if (managers.length) {
+      const mx = managers.map(m => pos[m.id][0]);
+      L(dx, dy + 62, dx, dy + 92);                                  // director down
+      L(Math.min(dx, ...mx), dy + 92, Math.max(dx, ...mx), dy + 92); // across to managers
+      mx.forEach(x => L(x, dy + 92, x, pos[managers[0].id][1] - 32));
+    }
+    if (workers.length && managers.length) {
+      const wx = workers.map(w => pos[w.id][0]), mx = managers.map(m => pos[m.id][0]);
+      mx.forEach(x => L(x, pos[managers[0].id][1] + 62, x, busY));   // managers down into the pool
+      L(Math.min(...wx, ...mx), busY, Math.max(...wx, ...mx), busY);  // the shared pool bus
+      wx.forEach(x => L(x, busY, x, pos[workers[0].id][1] - 32));
+      lines += `<text class="pool-label" x="${Math.min(...wx, ...mx)}" y="${busY - 8}">worker pool</text>`;
+    }
+  }
+  $('#lines').innerHTML = lines;
+
+  $('#topic').textContent = topic || 'No topic yet';
+  $('#topic').classList.toggle('empty', !topic);
+  $('#floor').textContent = busy.size ? `${[...busy].map(id => seatOf(id).name).join(' and ')} ${busy.size > 1 ? 'have' : 'has'} the floor` : running ? '' : 'Waiting on you';
+  $('#hint').textContent = mode === 'direct' ? 'Click a seat to pick who you talk to'
+    : mode === 'chain' ? 'Roles are set in Team · click a seat to turn it on or off' : 'Click a seat to turn it on or off';
+  const broken = seats.filter(s => s.unavailable);
+  $('#setup').textContent = broken.length ? `${broken.length} seat${broken.length > 1 ? 's need' : ' needs'} setup (hover for why)` : '';
+
+  // transcript
+  const logEl = $('#log');
+  const stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
+  if (!log.length && !busy.size) {
+    logEl.innerHTML = `<div class="empty-log"><b>Pull up a chair</b>${
+      mode === 'auto' ? 'Give them a topic and press Start. They take turns until everyone uses their turns; you can jump in any time.'
+      : mode === 'group' ? 'Say something. Everyone answers, or just the ones you @ping.'
+      : mode === 'chain' ? 'Give the team a task. The director splits it between the managers. Each manager grabs free workers from the shared pool (or does small jobs itself), and the reports come back up to you.'
+      : 'Pick a seat, then chat one on one.'}</div>`;
+  } else {
+    logEl.innerHTML = log.map(m => {
+      if (m.id === 'div') return `<div class="divider">${esc(m.text)}</div>`;
+      const s = m.id && seatOf(m.id);
+      return `<div class="msg${m.id ? '' : ' you'}${m.error ? ' error' : ''}" style="--c:${s ? s.color : '#3a342e'}">
+        <div class="mini">${s ? s.letter : 'Y'}</div>
+        <div><div class="who"><b>${esc(m.who)}</b><span>${m.role ? m.role + ' · ' : ''}${m.error ? 'error · ' : ''}${m.time}</span></div>
+        <div class="body">${fmt(m.text)}</div></div></div>`;
+    }).join('') + [...busy].map(seatOf).map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${b.letter}</div>
+        <div><div class="who"><b>${esc(b.name)}</b><span>${serving[b.id] ? 'working for ' + esc(serving[b.id]) : 'thinking'}</span></div>
+        <div class="typing"><i></i><i></i><i></i></div></div></div>`).join('');
+  }
+  if (stick) logEl.scrollTop = logEl.scrollHeight;
+
+  $('#chips').innerHTML = mode === 'chain' ? '' : act.map(s => `<button class="chip" data-name="${esc(s.name)}" style="--c:${s.color}"><i></i>@${esc(s.name)}</button>`).join('');
+  $('#input').placeholder = mode === 'auto' ? (running ? 'Jump in, or type @ to ping one AI…' : 'Give them a topic…')
+    : mode === 'group' ? 'Say something, or @ping one AI…'
+    : mode === 'chain' ? (running ? 'The team is working…' : 'Give the team a task…')
+    : `Talk to ${target ? seatOf(target).name : 'someone'}…`;
+  $('#send').textContent = mode === 'auto' && !running ? 'Start' : mode === 'chain' ? 'Delegate' : 'Send';
+  $('#send').disabled = !act.length || (mode !== 'auto' && running);
+  $('#stop').hidden = !running;
+}
+
+function renderTeam() {
+  $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
+    <span class="mini">${s.letter}</span><b>${esc(s.name)}</b>
+    <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
+    <select data-id="${s.id}">${['director', 'manager', 'worker'].map(r =>
+      `<option value="${r}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
+  </div>`).join('');
+}
+$('#teamRows').onchange = e => {
+  const id = e.target.dataset.id, r = e.target.value;
+  if (r === 'director') seats.forEach(s => { if (roleOf(s.id) === 'director') roles[s.id] = 'manager'; });  // only one director
+  roles[id] = r;
+  localStorage.rtRoles2 = JSON.stringify(roles);
+  renderTeam(); render();
+};
+
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+  if (b.dataset.mode === mode) return;
+  running = false; mode = b.dataset.mode;
+  if (mode === 'direct' && !target) target = active()[0]?.id;
+  render();
+});
+$('#send').onclick = send;
+$('#briefBtn').onclick = () => { $('#briefText').value = brief; $('#briefDlg').showModal(); };
+$('#briefCancel').onclick = () => $('#briefDlg').close();
+$('#briefClear').onclick = () => { $('#briefText').value = ''; };
+$('#briefSave').onclick = () => {
+  brief = $('#briefText').value.trim(); localStorage.rtBrief = brief;
+  $('#briefDlg').close(); render();
+};
+$('#teamBtn').onclick = () => { renderTeam(); $('#teamDlg').showModal(); };
+$('#teamDone').onclick = () => $('#teamDlg').close();
+$('#stop').onclick = () => { running = false; render(); };
+$('#clear').onclick = () => { if (busy.size) return; running = false; log = []; topic = ''; newRound(); render(); };
+$('#input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+$('#chips').onclick = e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  const box = $('#input'); box.value = (box.value + ' @' + c.dataset.name + ' ').trimStart(); box.focus();
+};
+$('#save').onclick = () => {
+  const md = `# Parley: ${topic || 'untitled'}` + NL + NL + (brief ? `> Brief: ${brief}` + NL + NL : '') +
+    log.map(m => m.id === 'div' ? `--- ${m.text} ---` : `**${m.who}**${m.role ? ' (' + m.role + ')' : ''} ${m.time}: ${m.text}`).join(NL + NL);
+  invoke('save', {md}).then(path => { $('#save').textContent = 'Saved'; $('#save').title = path; },
+                           err => { $('#save').textContent = 'Save failed'; $('#save').title = String(err); })
+    .finally(() => setTimeout(() => { $('#save').textContent = 'Save'; }, 2500));
+};
+
+invoke('seats').then(s => { seats = s; render(); });
+</script>
+</body>
+</html>

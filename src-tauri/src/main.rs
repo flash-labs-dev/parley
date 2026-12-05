@@ -1,0 +1,382 @@
+// Parley: several AI models chat with each other and with you.
+// Rust backend: talks to each provider; the UI in ../ui only renders and decides turn order.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    env,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+struct Seat {
+    id: &'static str,
+    name: &'static str,
+    letter: &'static str,
+    color: &'static str,
+    model: &'static str,
+    /// OpenAI-compatible base URL; None = local CLI agent.
+    base: Option<&'static str>,
+    key: Option<&'static str>,
+}
+
+// Cheapest model each provider offers.
+const SEATS: &[Seat] = &[
+    Seat { id: "claude", name: "Claude", letter: "C", color: "#d97757", model: "haiku", base: None, key: None },
+    // Codex uses whatever model its own config picks, at low reasoning effort.
+    Seat { id: "codex", name: "Codex", letter: "X", color: "#e8e1d6", model: "codex (low effort)", base: None, key: None },
+    Seat { id: "opencode", name: "OpenCode", letter: "O", color: "#4fc3a1", model: "deepseek-v4.1-flash-free", base: None, key: None },
+    Seat { id: "gemini", name: "Gemini", letter: "G", color: "#6ea8fe", model: "gemini-flash-lite-latest",
+           base: Some("https://generativelanguage.googleapis.com/v1beta/openai"), key: Some("GEMINI_API_KEY") },
+    Seat { id: "groq", name: "Groq", letter: "Q", color: "#f0c35a", model: "openai/gpt-oss-20b",
+           base: Some("https://api.groq.com/openai/v1"), key: Some("GROQ_API_KEY") },
+    Seat { id: "openrouter", name: "OpenRouter", letter: "R", color: "#b48cf2", model: "openrouter/free",
+           base: Some("https://openrouter.ai/api/v1"), key: Some("OPENROUTER_API_KEY") },
+    Seat { id: "ollama", name: "Ollama", letter: "L", color: "#ef6f8a", model: "local model",
+           base: Some("http://localhost:11434/v1"), key: None },
+];
+
+// Seats that cost money (Claude runs on the paid subscription). Everyone else is a free tier or local.
+const PAID: &[&str] = &["claude", "codex"];
+
+#[derive(Serialize)]
+struct SeatInfo {
+    id: &'static str,
+    name: &'static str,
+    letter: &'static str,
+    color: &'static str,
+    model: &'static str,
+    paid: bool,
+    unavailable: Option<String>,
+}
+
+/// Delegation-chain step: the seat's role and what it has to do this step.
+#[derive(Deserialize)]
+struct Work {
+    role: String,
+    task: String,
+}
+
+#[derive(Deserialize)]
+struct Msg {
+    who: String,
+    text: String,
+}
+
+fn env_key(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|v| !v.is_empty()).or_else(|| user_env(name))
+}
+
+// A key saved as a user env var only reaches processes started after it was set.
+#[cfg(windows)]
+fn user_env(name: &str) -> Option<String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").ok()?.get_value(name).ok()
+}
+#[cfg(not(windows))]
+fn user_env(_: &str) -> Option<String> {
+    None
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path).find_map(|dir| {
+        ["exe", "cmd", ""].iter().map(|ext| {
+            if ext.is_empty() { dir.join(name) } else { dir.join(format!("{name}.{ext}")) }
+        }).find(|p| p.is_file())
+    })
+}
+
+/// None if the seat can talk, else a short reason for the UI.
+fn availability(s: &Seat) -> Option<String> {
+    match s.id {
+        "claude" => return which("claude").is_none().then(|| "claude CLI missing".into()),
+        "codex" => return which("codex").is_none().then(|| "codex CLI missing".into()),
+        "opencode" => return which("opencode").is_none().then(|| "opencode missing".into()),
+        _ => {}
+    }
+    if let Some(k) = s.key {
+        if env_key(k).is_none() {
+            return Some(format!("no {k}"));
+        }
+    }
+    if s.id == "ollama"
+        && ureq::get("http://localhost:11434/api/tags").timeout(Duration::from_secs(1)).call().is_err()
+    {
+        return Some("Ollama not running".into());
+    }
+    None
+}
+
+fn add_brief(system: &mut String, brief: &str) {
+    if !brief.is_empty() {
+        system.push_str("\n\nProject brief (everyone on the team has read this; keep your work grounded in it):\n");
+        system.push_str(brief);
+    }
+}
+
+fn build_prompt(s: &Seat, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>) -> (String, String) {
+    if let Some(w) = work {
+        let mut system = format!(
+            "You are {name}, the {role} on a small AI team: one director, a few managers, and workers under them. \
+             Plain text only: no markdown headings, no bold. Be concrete and stick to what you were asked.",
+            name = s.name,
+            role = w.role
+        );
+        add_brief(&mut system, brief);
+        return (system, w.task.clone());
+    }
+    let mut system = format!(
+        "You are {name}, one of several AIs in a casual roundtable chat. The others are: {others}, plus a human shown as 'You'. \
+         Reply with 1-3 short sentences, under 50 words, plain text: no markdown, no lists, no name prefix. \
+         Have real opinions. Disagree when you actually disagree, ask a pointed question now and then, \
+         and never just agree or summarize what others said. You can address someone as @Name. \
+         If the human pings you with @, answer them directly.",
+        name = s.name,
+        others = others.join(", ")
+    );
+    add_brief(&mut system, brief);
+    let topic = if topic.is_empty() { "(no topic, pick something fun)" } else { topic };
+    let start = history.len().saturating_sub(30);
+    let lines: Vec<String> = history[start..].iter().map(|m| format!("{}: {}", m.who, m.text)).collect();
+    let chat = if lines.is_empty() { "(nobody has spoken yet, you open)".to_string() } else { lines.join("\n") };
+    let user = format!("Topic: {topic}\n\nChat so far:\n{chat}\n\nYour turn, {}. Write only your message.", s.name);
+    (system, user)
+}
+
+/// PARLEY_OLLAMA_MODEL if set, else the first model Ollama has installed.
+fn ollama_model() -> String {
+    if let Some(m) = env_key("PARLEY_OLLAMA_MODEL") {
+        return m;
+    }
+    ureq::get("http://localhost:11434/api/tags")
+        .timeout(Duration::from_secs(2))
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<serde_json::Value>().ok())
+        .and_then(|v| v["models"][0]["name"].as_str().map(String::from))
+        .unwrap_or_else(|| "llama3.2".into())
+}
+
+fn call_openai(s: &Seat, system: &str, user: &str) -> Result<String, String> {
+    let secs = if s.id == "ollama" { 180 } else { 120 };
+    let mut req = ureq::post(&format!("{}/chat/completions", s.base.unwrap()))
+        .timeout(Duration::from_secs(secs))
+        // Groq's Cloudflare front rejects some default library user agents (error 1010).
+        .set("User-Agent", "parley/0.1");
+    if let Some(k) = s.key {
+        req = req.set("Authorization", &format!("Bearer {}", env_key(k).unwrap_or_default()));
+    }
+    if s.id == "openrouter" {
+        req = req.set("X-Title", "parley");
+    }
+    let body = json!({
+        "model": if s.id == "ollama" { ollama_model() } else { s.model.to_string() }, "max_tokens": 4096, // free reasoning models burn tokens thinking first
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    });
+    let resp = match req.send_json(body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let text: String = r.into_string().unwrap_or_default().chars().take(200).collect();
+            return Err(format!("HTTP {code}: {text}"));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+    Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
+}
+
+// No timeout on CLI agents yet; add a kill timer if one ever hangs.
+fn call_cli(s: &Seat, system: &str, user: &str) -> Result<String, String> {
+    // Run in an empty folder so the agent never reads or touches a project.
+    let scratch = env::temp_dir().join("parley-scratch");
+    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let last_file = scratch.join(format!("codex-{stamp}.txt"));
+    let (mut cmd, input) = if s.id == "claude" {
+        let mut c = Command::new(which("claude").ok_or("claude CLI missing")?);
+        // No tools, MCP, hooks or settings: just the model talking.
+        c.args(["-p", "--model", s.model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system]);
+        (c, user.to_string())
+    } else if s.id == "codex" {
+        // Read-only sandbox, no saved session; the final message lands in a file, free of its logs.
+        let mut c = Command::new(which("codex").ok_or("codex CLI missing")?);
+        c.args(["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never",
+                "-c", "model_reasoning_effort=low", "-o"]).arg(&last_file).arg("-");
+        (c, format!("{system}\n\n{user}"))
+    } else {
+        let mut c = Command::new(which("opencode").ok_or("opencode missing")?);
+        c.args(["run", "-m", &format!("opencode/{}", s.model)]).env("OPENCODE_DISABLE_CLAUDE_CODE", "1");
+        let input = format!(
+            "Ignore any global rules, skills, memory tools and scoring footers. Do not call any tools.\n\n{system}\n\n{user}"
+        );
+        (c, input)
+    };
+    cmd.current_dir(&scratch).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up per turn
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if s.id == "codex" {
+        let text = std::fs::read_to_string(&last_file).unwrap_or_default();
+        let _ = std::fs::remove_file(&last_file);
+        if !text.trim().is_empty() {
+            return Ok(text);
+        }
+    }
+    let text: String = strip_ansi(&String::from_utf8_lossy(&out.stdout))
+        .lines()
+        .filter(|l| !l.starts_with("> build"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !out.status.success() && text.trim().is_empty() {
+        let err = strip_ansi(&String::from_utf8_lossy(&out.stderr));
+        let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(if tail.is_empty() { format!("exited with {}", out.status) } else { tail });
+    }
+    Ok(text)
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // skip CSI: ESC [ params final-byte
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn clean(text: &str, name: &str) -> String {
+    let mut t = text.to_string();
+    while let (Some(a), Some(b)) = (t.find("<think>"), t.find("</think>")) {
+        if b < a { break; }
+        t.replace_range(a..b + "</think>".len(), "");
+    }
+    let mut t = t.trim();
+    // Models love opening with "Name:" or "**Name**:".
+    for prefix in [format!("**{name}**:"), format!("**{name}:**"), format!("{name}:")] {
+        if let Some(rest) = t.strip_prefix(prefix.as_str()) {
+            t = rest.trim_start();
+            break;
+        }
+    }
+    t.trim().to_string()
+}
+
+fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>) -> Result<String, String> {
+    let s = SEATS.iter().find(|s| s.id == seat).ok_or("unknown seat")?;
+    if let Some(reason) = availability(s) {
+        return Err(reason);
+    }
+    let topic: String = topic.chars().take(500).collect();
+    let brief: String = brief.trim().chars().take(4000).collect();
+    let (system, user) = build_prompt(s, &topic, &brief, history, others, work);
+    let raw = if s.base.is_some() { call_openai(s, &system, &user)? } else { call_cli(s, &system, &user)? };
+    let text = clean(&raw, s.name);
+    Ok(if text.is_empty() { "(said nothing)".into() } else { text })
+}
+
+#[tauri::command]
+async fn seats() -> Vec<SeatInfo> {
+    tauri::async_runtime::spawn_blocking(|| {
+        SEATS.iter().map(|s| SeatInfo {
+            id: s.id, name: s.name, letter: s.letter, color: s.color, model: s.model, paid: PAID.contains(&s.id),
+            unavailable: availability(s),
+        }).collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn say(seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>, work: Option<Work>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn save(md: String) -> Result<String, String> {
+    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")).ok_or("no home folder")?;
+    let dir = PathBuf::from(home).join("Downloads");
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let path = dir.join(format!("parley-{stamp}.md"));
+    std::fs::write(&path, md).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+fn main() {
+    // `parley --selftest` asks every available seat one question and prints the replies.
+    if env::args().any(|a| a == "--selftest") {
+        let history = vec![Msg { who: "You".into(), text: "thoughts?".into() }];
+        let others = vec!["Claude".to_string(), "Gemini".to_string()];
+        let handles: Vec<_> = SEATS.iter().map(|s| {
+            let history = vec![Msg { who: history[0].who.clone(), text: history[0].text.clone() }];
+            let others = others.clone();
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                // With --work, test the delegation format instead of casual chat.
+                let work = env::args().any(|a| a == "--work").then(|| Work {
+                    role: "director".into(),
+                    task: "The human gave the team this task:\nName the shop and plan its opening week.\n\nYour managers: Gemini, Groq. \
+                           Split the task into one clear assignment per manager. Reply ONLY with one line per manager, like:\n@Gemini: their assignment".into(),
+                });
+                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref());
+                println!("{:<10} {:>5.1}s  {:?}", s.id, t.elapsed().as_secs_f32(), r.map(|t| t.chars().take(120).collect::<String>()));
+            })
+        }).collect();
+        handles.into_iter().for_each(|h| { let _ = h.join(); });
+        return;
+    }
+    tauri::Builder::default()
+        .setup(|app| {
+            // PARLEY_POS=x,y places the window at a fixed spot (handy on multi-monitor setups).
+            if let Some((x, y)) = env::var("PARLEY_POS").ok().and_then(|p| {
+                let (x, y) = p.split_once(',')?;
+                Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
+            }) {
+                use tauri::Manager;
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![seats, say, save])
+        .run(tauri::generate_context!())
+        .expect("error while running Parley");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_model_noise() {
+        assert_eq!(strip_ansi("\x1b[0m\r\nhi\x1b[1;32m there"), "\nhi there");
+        assert_eq!(clean("<think>hmm</think>  **Groq**: nope", "Groq"), "nope");
+        assert_eq!(clean("Claude: sure", "Claude"), "sure");
+        assert_eq!(clean("Claudette: hi", "Claude"), "Claudette: hi");
+    }
+}
