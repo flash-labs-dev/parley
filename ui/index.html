@@ -174,6 +174,11 @@
   .person .tag { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
   .join-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
   .owner { font-size: 11px; color: var(--faint); }
+  .found { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); cursor: pointer; }
+  .found:first-child { border-top: 0; }
+  .found input { width: 16px; height: 16px; accent-color: #e8a35c; }
+  .found b { font-weight: 500; }
+  .found span { font-size: 12px; color: var(--faint); margin-left: auto; }
   @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
 </style>
 </head>
@@ -247,6 +252,14 @@
   <div class="dlg-row"><button class="go" id="teamDone">Done</button></div>
 </dialog>
 
+<dialog id="scanDlg">
+  <h2>Found on this PC</h2>
+  <p>Parley found these AI tools and keys. Tick the ones you want at the table; you can change this any time under Keys.</p>
+  <div id="foundRows"></div>
+  <div class="note" id="scanNote"></div>
+  <div class="dlg-row"><button class="ghost" id="scanSkip">Not now</button><button class="go" id="scanConnect">Connect</button></div>
+</dialog>
+
 <dialog id="roomDlg">
   <h2>Room</h2>
   <p>Share a code and up to 4 friends can bring their AI models to your table. Each person's models run on their own PC,
@@ -277,6 +290,7 @@
   <h2>Keys &amp; models</h2>
   <p>Paste a key for any provider you use. Keys are saved in Windows Credential Manager on this PC and only ever go to their own provider.
      An environment variable with the name shown also works.</p>
+  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="small-btn" id="rescan">Scan this PC for AI tools</button></div>
   <div class="sec">API keys</div>
   <div id="keyRows"></div>
   <div class="sec">Add a seat</div>
@@ -654,8 +668,8 @@ function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
     <span class="mini">${esc(s.letter)}</span><b>${esc(s.name)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
-    <select data-id="${s.id}">${['director', 'manager', 'worker'].map(r =>
-      `<option value="${r}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
+    <select data-id="${esc(s.id)}">${['director', 'manager', 'worker'].map(r =>
+      `<option value="${esc(r)}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
   </div>`).join('');
 }
 $('#teamRows').onchange = e => {
@@ -718,9 +732,9 @@ async function reload() {
 function renderKeys() {
   $('#keyRows').innerHTML = providers.map(p => `<div class="key-row">
     <b>${esc(p.name)}</b>
-    <input class="field" type="password" autocomplete="off" data-p="${p.id}" placeholder="${p.has_key ? 'Key saved · paste to replace' : esc(p.env)}">
-    <button class="small-btn" data-save="${p.id}">Save</button>
-    <button class="small-btn" data-forget="${p.id}"${p.has_key ? '' : ' style="visibility:hidden"'}>Forget</button>
+    <input class="field" type="password" autocomplete="off" data-p="${esc(p.id)}" placeholder="${p.has_key ? 'Key saved · paste to replace' : esc(p.env)}">
+    <button class="small-btn" data-save="${esc(p.id)}">Save</button>
+    <button class="small-btn" data-forget="${esc(p.id)}"${p.has_key ? '' : ' style="visibility:hidden"'}>Forget</button>
   </div>`).join('');
   const sel = $('#addProv'), cur = sel.value;
   sel.innerHTML = providers.map(p => `<option value="${p.id}">${esc(p.name)}${p.has_key ? '' : ' (no key)'}</option>`).join('');
@@ -728,7 +742,7 @@ function renderKeys() {
   syncAddForm();
   $('#mySeats').innerHTML = mySeats.length ? mySeats.map(m => `<div class="mine"><b>${esc(m.name)}</b>
       <span class="mono">${esc(m.provider)} · ${esc(m.model)}${m.paid ? '' : ' · free'}</span>
-      <button class="small-btn" data-remove="${m.id}">Remove</button></div>`).join('')
+      <button class="small-btn" data-remove="${esc(m.id)}">Remove</button></div>`).join('')
     : '<div class="note">No seats added yet.</div>';
 }
 function syncAddForm() {
@@ -785,7 +799,7 @@ $('#mySeats').onclick = e => {
 
 // ---- Rooms: up to 5 people, each bringing their own AI models. The host runs the turns;
 // a friend's model is asked over the relay and answered by that friend's own app.
-const DEFAULT_RELAY = 'wss://parley-rooms.flash-labs-dev.workers.dev';
+const DEFAULT_RELAY = 'wss://parley-rooms.flash-labs.workers.dev';
 const room = {role: null, ws: null, code: '', myId: null, members: [], remote: {}, pending: {}, syncTimer: 0, hostSeats: []};
 const me = () => room.role ? (localStorage.rtName || 'You') : 'You';
 const relayUrl = () => (localStorage.rtRelay || DEFAULT_RELAY).replace(/\/+$/, '');
@@ -901,11 +915,12 @@ function onRoomMessage(m) {
       if (m.serving && typeof m.serving === 'object') for (const [k, v] of Object.entries(m.serving).slice(0, 20)) serving[str(k, 80)] = word(v, 24);
       seats = (Array.isArray(m.seats) ? m.seats.slice(0, 40) : []).map(r => {
         const c = cleanSeat(r);
-        c.id = str(r && r.id, 80);  // host seat ids include "r:<member>:<seat>"
+        const rid = str(r && r.id, 80);  // host seat ids look like "claude" or "r:<member>:<seat>"
+        c.id = /^(r:\w{1,16}:)?\w{1,40}$/.test(rid) ? rid : '';
         if (['director', 'manager', 'worker'].includes(r && r.role)) roles[c.id] = r.role;
         c.cap = num(r && r.cap, 0, 10); c.left = num(r && r.left, 0, 10);
         return c;
-      });
+      }).filter(c => c.id);
       room.hostSeats = seats;
       used = {}; seats.forEach(s => { used[s.id] = s.cap - s.left; });
       render();
@@ -977,8 +992,67 @@ function roomInit() {
   $('#roomCopy').onclick = () => navigator.clipboard.writeText(room.code).then(() => rnote('Code copied.'));
 }
 
+// ---- Auto-detect: offer to connect the AI tools already on this PC.
+// The first launch asks about everything found; later launches ask only about new finds.
+let found = [];
+const seen = new Set(JSON.parse(localStorage.rtSeen || '[]'));
+const SKIP_MODEL = /embed|tts|whisper|transcri|image|dall-e|audio|moderation|realtime|vision|guard|rerank|search/i;
+const CHEAP = ['nano', 'mini', 'lite', 'flash', 'haiku', 'small', 'instant', '8b'];
+function cheapestModel(ids) {
+  const chat = ids.filter(id => !SKIP_MODEL.test(id));
+  for (const k of CHEAP) { const hit = chat.find(id => id.toLowerCase().includes(k)); if (hit) return hit; }
+  return chat[0] || null;
+}
+async function scan(all) {
+  found = await invoke('detect');
+  const show = all ? found : found.filter(f => !seen.has(f.id));
+  if (!show.length) { if (all) { $('#scanNote').textContent = 'Nothing new found.'; } return all ? openScan(show) : null; }
+  openScan(show);
+}
+function openScan(list) {
+  $('#scanNote').textContent = list.length ? '' : 'No AI tools or keys found on this PC. Add keys under Keys.';
+  $('#foundRows').innerHTML = list.map(f => {
+    const added = f.kind === 'provider' && mySeats.some(m => m.provider === f.id);
+    const on = f.kind === 'seat' ? !off.has(f.id) || !seen.has(f.id) : !added;
+    return `<label class="found"><input type="checkbox" data-id="${esc(f.id)}" data-kind="${esc(f.kind)}"${on ? ' checked' : ''}${added ? ' disabled' : ''}>
+      <b>${esc(f.name)}</b><span>${added ? 'already at the table' : esc(f.how)}</span></label>`;
+  }).join('');
+  $('#scanDlg').dataset.ids = JSON.stringify(list.map(f => f.id));
+  if (!$('#scanDlg').open) $('#scanDlg').showModal();
+}
+$('#scanSkip').onclick = () => {
+  JSON.parse($('#scanDlg').dataset.ids || '[]').forEach(id => seen.add(id));
+  localStorage.rtSeen = JSON.stringify([...seen]);
+  $('#scanDlg').close();
+};
+$('#scanConnect').onclick = async () => {
+  const boxes = [...document.querySelectorAll('#foundRows input')];
+  $('#scanNote').textContent = 'Connecting…';
+  for (const b of boxes) {
+    const id = b.dataset.id;
+    seen.add(id);
+    if (b.dataset.kind === 'seat') { b.checked ? off.delete(id) : off.add(id); continue; }
+    if (!b.checked || b.disabled) continue;
+    // a provider with a key but no seat yet: add one on its cheapest chat model
+    try {
+      const model = cheapestModel(await invoke('list_models', {providerId: id, base: null}));
+      const prov = providers.find(p => p.id === id);
+      if (!model || !prov) continue;
+      const name = prov.name.split(' ').pop().replace(/[^\w]/g, '');
+      if (!seats.some(s => s.name.toLowerCase() === name.toLowerCase()))
+        mySeats.push({id: 'u' + Date.now() + id, name, provider: id, model, base: null, paid: !prov.free});
+    } catch (e) { $('#scanNote').textContent = `${id}: ${String(e)}`; }
+  }
+  localStorage.rtSeen = JSON.stringify([...seen]);
+  localStorage.rtOff = JSON.stringify([...off]);
+  localStorage.rtSeats = JSON.stringify(mySeats);
+  $('#scanDlg').close();
+  await reload();
+};
+$('#rescan').onclick = () => { $('#keysDlg').close(); scan(true); };
+
 roomInit();
-reload();
+reload().then(() => scan(false));
 </script>
 </body>
 </html>

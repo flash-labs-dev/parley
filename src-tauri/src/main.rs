@@ -158,6 +158,47 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 /// None if the seat can talk, else a short reason for the UI.
+#[derive(Serialize)]
+struct Found {
+    /// A built-in seat id (claude, codex, ...) or, for kind "provider", a provider id.
+    id: &'static str,
+    kind: &'static str,
+    name: &'static str,
+    /// How it was found, shown in the connect prompt.
+    how: String,
+}
+
+/// What AI tools this PC already has: command-line agents, Ollama, and API keys
+/// (saved in the app or set as environment variables).
+#[tauri::command]
+async fn detect() -> Vec<Found> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut out = Vec::new();
+        for (id, bin, name) in [("claude", "claude", "Claude Code"), ("codex", "codex", "Codex"), ("opencode", "opencode", "OpenCode")] {
+            if which(bin).is_some() {
+                out.push(Found { id, kind: "seat", name, how: format!("{bin} is installed") });
+            }
+        }
+        let running = ureq::get("http://localhost:11434/api/tags").timeout(Duration::from_secs(1)).call().is_ok();
+        if running || which("ollama").is_some() {
+            let how = if running { "Ollama is running" } else { "Ollama is installed (start it to use it)" };
+            out.push(Found { id: "ollama", kind: "seat", name: "Ollama", how: how.into() });
+        }
+        for p in PROVIDERS.iter().filter(|p| p.id != "custom") {
+            if get_key(p.id).is_none() {
+                continue;
+            }
+            let how = if stored_key(p.id).is_some() { "key saved in Parley".to_string() } else { format!("{} is set", p.env) };
+            // Gemini, Groq and OpenRouter already have seats; the rest get a new seat when connected.
+            let kind = if SEATS.iter().any(|s| s.id == p.id) { "seat" } else { "provider" };
+            out.push(Found { id: p.id, kind, name: p.name, how });
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
 fn availability(s: &Seat) -> Option<String> {
     match s.id {
         "claude" => return which("claude").is_none().then(|| "claude CLI missing".into()),
@@ -554,7 +595,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![seats, say, save, providers, set_key, list_models])
+        .invoke_handler(tauri::generate_handler![seats, say, save, providers, set_key, list_models, detect])
         .run(tauri::generate_context!())
         .expect("error while running Parley");
 }

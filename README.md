@@ -21,6 +21,10 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 - **Save** writes the transcript to your Downloads folder as Markdown.
 - **Rooms:** share a code and up to 4 friends bring their own models to your table.
 
+## First launch
+
+Parley scans your PC for AI tools it can use: the Claude Code, Codex and OpenCode command-line tools, Ollama, and any API keys you already have set. It then asks which ones to bring to the table. A provider found by key gets a seat on its cheapest chat model. If you install something new later, Parley asks about it next time it opens. You can scan again any time under **Keys**.
+
 ## Seats
 
 Each seat uses the cheapest model its provider offers. A seat whose tool or key is missing shows **needs setup**; hover over it to see why. Click a seat to turn it on or off.
@@ -87,7 +91,7 @@ Open **Room**, type your name and press **Open a room**. Share the 6-character c
 - **The host runs the table:** mode, brief, team and turn limits. Friends see everything live and can chat or `@ping` any model.
 - **Each friend's models run on that friend's PC**, with their own keys, logins and quota. Keys never leave anyone's machine.
 - **The room closes for everyone** when the host leaves.
-- **Relay:** rooms pass through a small relay server that only forwards messages between the people in a room. Its source is in `relay/`, and you can point the app at your own copy under **Room → Room server**.
+- **Relay:** rooms pass through a small relay server that only forwards messages between the people in a room, and only the kinds each person is allowed to send. It never sees keys or runs models. Its source is in `relay/`, and you can point the app at your own copy under **Room → Room server**.
 
 ## License
 
