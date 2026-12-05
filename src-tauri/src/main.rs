@@ -158,6 +158,148 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 /// None if the seat can talk, else a short reason for the UI.
+// ---- Project workspace. Models never touch disk themselves: they ask, Parley does it inside the
+// chosen project folder, and edits and commands only happen after the user approves them in the chat.
+
+/// Resolve `rel` inside `folder`, refusing absolute paths, `..` and symlinks that lead outside.
+fn confined(folder: &str, rel: &str) -> Result<PathBuf, String> {
+    use std::path::{Component, Path};
+    let outside = || "that path is outside the project folder".to_string();
+    let root = std::fs::canonicalize(folder).map_err(|_| "project folder not found".to_string())?;
+    let rel = Path::new(rel.trim());
+    if rel.as_os_str().is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(outside());
+    }
+    let full = root.join(rel);
+    let mut probe = full.clone();
+    while !probe.exists() {
+        if !probe.pop() {
+            return Err(outside());
+        }
+    }
+    if !std::fs::canonicalize(&probe).map_err(|e| e.to_string())?.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(full)
+}
+
+const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "__pycache__", "venv", ".venv"];
+
+/// Up to 400 file paths in the project, relative and with forward slashes, for the models' file list.
+#[tauri::command]
+fn list_files(folder: String) -> Result<Vec<String>, String> {
+    let root = std::fs::canonicalize(&folder).map_err(|_| "project folder not found".to_string())?;
+    let mut out = Vec::new();
+    let mut stack = vec![(root.clone(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() && depth < 6 {
+                stack.push((path, depth + 1));
+            } else if ft.is_file() {
+                if let Ok(rel) = path.strip_prefix(&root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            if out.len() >= 400 {
+                out.sort();
+                return Ok(out);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[tauri::command]
+fn read_file(folder: String, path: String) -> Result<String, String> {
+    let full = confined(&folder, &path)?;
+    let bytes = std::fs::read(&full).map_err(|_| format!("can't read {path}"))?;
+    if bytes.len() > 200_000 {
+        return Err(format!("{path} is too big to share (over 200 KB)"));
+    }
+    if bytes.contains(&0) {
+        return Err(format!("{path} is not a text file"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+/// Called only after the user approved the edit in the chat.
+#[tauri::command]
+fn write_file(folder: String, path: String, content: String) -> Result<(), String> {
+    if content.len() > 1_000_000 {
+        return Err("edit is too big (over 1 MB)".into());
+    }
+    let full = confined(&folder, &path)?;
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&full, content).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct RunResult {
+    code: Option<i32>,
+    output: String,
+}
+
+/// Called only after the user approved the command in the chat. Runs in the project folder,
+/// without our API keys, for at most two minutes.
+#[tauri::command]
+async fn run_command(folder: String, command: String) -> Result<RunResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&folder).map_err(|_| "project folder not found".to_string())?;
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("cmd");
+            c.raw_arg(format!("/C {command}")).creation_flags(0x0800_0000);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(&command);
+            c
+        };
+        cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (k, _) in env::vars_os() {
+            let name = k.to_string_lossy().to_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|w| name.contains(w)) {
+                cmd.env_remove(&k);
+            }
+        }
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let t_out = std::thread::spawn(move || { let mut s = Vec::new(); let _ = std::io::Read::read_to_end(&mut out, &mut s); s });
+        let t_err = std::thread::spawn(move || { let mut s = Vec::new(); let _ = std::io::Read::read_to_end(&mut err, &mut s); s });
+        let start = std::time::Instant::now();
+        let code = loop {
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                break st.code();
+            }
+            if start.elapsed() > Duration::from_secs(120) {
+                let _ = child.kill();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let mut text = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).to_string();
+        text.push_str(&String::from_utf8_lossy(&t_err.join().unwrap_or_default()));
+        let text = strip_ansi(&text);
+        let tail: String = text.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+        Ok(RunResult { code, output: if code.is_none() { format!("{tail}\n(stopped after 2 minutes)") } else { tail } })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 struct Found {
     /// A built-in seat id (claude, codex, ...) or, for kind "provider", a provider id.
@@ -443,7 +585,7 @@ fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &
         return Err(reason);
     }
     // In a room, a friend's seat is called e.g. "Claude_Ben"; it should know that name is its own.
-    let name: String = as_name.map(|n| n.chars().filter(|c| c.is_alphanumeric() || *c == '_').take(40).collect())
+    let name: String = as_name.map(|n| n.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '.').take(40).collect())
         .filter(|n: &String| !n.is_empty()).unwrap_or_else(|| s.name.to_string());
     let (system, user) = build_prompt(&name, &topic, &brief, history, others, work);
     let raw = match s.base {
@@ -555,8 +697,11 @@ fn main() {
         let models = tauri::async_runtime::block_on(list_models(provider_id.clone(), None));
         println!("models: {:?}", models.map(|m| format!("{} found, e.g. {:?}", m.len(), m.iter().take(3).collect::<Vec<_>>())));
         let seat = ApiSeat { name: "Tester".into(), provider: provider_id, model, base: None };
-        let history = vec![Msg { who: "You".into(), text: "thoughts?".into() }];
-        println!("reply: {:?}", say_blocking("", "pineapple on pizza", "", &history, &["Claude".into()], None, Some(&seat), None));
+        // PARLEY_BRIEF / PARLEY_ASK let a test send the same workspace rules the app adds.
+        let brief = env::var("PARLEY_BRIEF").unwrap_or_default();
+        let ask = env::var("PARLEY_ASK").unwrap_or_else(|_| "thoughts?".into());
+        let history = vec![Msg { who: "You".into(), text: ask }];
+        println!("reply: {:?}", say_blocking("", "pineapple on pizza", &brief, &history, &["Claude".into()], None, Some(&seat), None));
         return;
     }
     // `parley --selftest` asks every available seat one question and prints the replies.
@@ -595,7 +740,10 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![seats, say, save, providers, set_key, list_models, detect])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            seats, say, save, providers, set_key, list_models, detect, list_files, read_file, write_file, run_command
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Parley");
 }
@@ -619,6 +767,26 @@ mod tests {
         assert!(base_for("custom", Some("http://example.com/v1")).is_err());
         assert!(base_for("custom", Some("file:///etc/passwd")).is_err());
         assert_eq!(base_for("groq", Some("https://evil.example")).unwrap(), "https://api.groq.com/openai/v1");
+    }
+
+    #[test]
+    fn workspace_paths_stay_inside_the_folder() {
+        let dir = env::temp_dir().join(format!("parley-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        assert!(confined(&root, "src/main.rs").is_ok());
+        assert!(confined(&root, "new/file.txt").is_ok());
+        assert!(confined(&root, "../escape.txt").is_err());
+        assert!(confined(&root, "src/../../escape.txt").is_err());
+        assert!(confined(&root, "C:/Windows/win.ini").is_err());
+        assert!(confined(&root, "/etc/passwd").is_err());
+        assert!(confined(&root, "").is_err());
+        write_file(root.clone(), "src/a.txt".into(), "hi".into()).unwrap();
+        assert_eq!(read_file(root.clone(), "src/a.txt".into()).unwrap(), "hi");
+        assert_eq!(list_files(root.clone()).unwrap(), vec!["src/a.txt".to_string()]);
+        let r = tauri::async_runtime::block_on(run_command(root.clone(), "echo parley-ok".into())).unwrap();
+        assert!(r.output.contains("parley-ok") && r.code == Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

@@ -129,13 +129,13 @@
   .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .lines line { stroke: #3a3129; stroke-width: 1.5; }
   .table.chain .wood { display: none; }
-  .tier { margin-left: 6px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line);
+  .tier { white-space: nowrap; margin-left: 6px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line);
     font-family: "IBM Plex Sans", sans-serif; font-size: 11px; font-weight: 500; letter-spacing: .04em;
     text-transform: uppercase; color: var(--dim); vertical-align: 2px; }
   .tier.paid { color: var(--accent); border-color: #5a4430; }
   .pool-label { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; fill: var(--faint); }
   .rounds { font-family: "IBM Plex Mono", monospace; color: var(--dim); }
-  .team-row { display: grid; grid-template-columns: 30px 96px 1fr auto 120px; align-items: center; gap: 10px;
+  .team-row { display: grid; grid-template-columns: 30px 110px 1fr auto auto 110px; align-items: center; gap: 10px;
     padding: 8px 0; border-top: 1px solid var(--line); }
   .team-row:first-child { border-top: 0; }
   .team-row .model { font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -179,6 +179,38 @@
   .found input { width: 16px; height: 16px; accent-color: #e8a35c; }
   .found b { font-weight: 500; }
   .found span { font-size: 12px; color: var(--faint); margin-left: auto; }
+  .tabs { display: flex; gap: 4px; padding: 10px 18px 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { all: unset; cursor: pointer; font-size: 12.5px; color: var(--dim); padding: 7px 12px 9px; border-radius: 8px 8px 0 0;
+    white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; border-bottom: 2px solid transparent; }
+  .tab:hover { color: var(--text); }
+  .tab.on { color: var(--text); border-bottom-color: var(--accent); }
+  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .tab i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+  .tab b { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .chat { grid-template-rows: auto 1fr auto; }
+  .own { font-weight: 500; }
+  .body pre { position: relative; background: #0d0c0b; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    margin: 6px 0; overflow-x: auto; font: 12px/1.5 "IBM Plex Mono", monospace; white-space: pre; }
+  .copy { all: unset; cursor: pointer; position: absolute; top: 6px; right: 8px; font: 11px "IBM Plex Sans", sans-serif; color: var(--faint);
+    background: #1f1c19; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+  .copy:hover { color: var(--text); }
+  .action { border: 1px solid #4a3e33; background: #1c1814; border-radius: 10px; padding: 10px 12px; margin: 8px 0; white-space: normal; }
+  .action .what { font-size: 12.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .action .what code { font: 12px "IBM Plex Mono", monospace; color: var(--accent); overflow-wrap: anywhere; }
+  .action .btns { display: flex; gap: 6px; margin-top: 8px; }
+  .action .state { font-size: 11.5px; color: var(--faint); }
+  .action .state.ok { color: #4fc3a1; } .action .state.bad { color: var(--bad); }
+  .diff { max-height: 320px; overflow: auto; margin-top: 8px; font: 11.5px/1.5 "IBM Plex Mono", monospace; border-radius: 6px;
+    border: 1px solid var(--line); background: #0d0c0b; }
+  .diff div { padding: 0 10px; white-space: pre; }
+  .diff .add { background: #12301f; color: #9be3b9; } .diff .del { background: #3a1716; color: #f0a8a0; } .diff .same { color: #8f867c; }
+  .msg.sys .mini { background: #2a2622; color: var(--faint); }
+  .msg.sys .who b { color: var(--faint); }
+  .perm { display: flex; gap: 10px; font-size: 12px; color: var(--dim); }
+  .perm label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+  .perm input { accent-color: #e8a35c; }
+  .folder-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; margin-top: 8px; }
   @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
 </style>
 </head>
@@ -188,7 +220,6 @@
   <div class="seg" role="tablist">
     <button data-mode="auto">Auto</button>
     <button data-mode="group">Group</button>
-    <button data-mode="direct">Direct</button>
     <button data-mode="chain">Chain</button>
   </div>
   <div class="spacer"></div>
@@ -216,6 +247,7 @@
   </section>
 
   <section class="chat">
+    <div class="tabs" id="tabs" role="tablist"></div>
     <div class="log" id="log"></div>
     <div class="composer">
       <div class="box">
@@ -236,6 +268,10 @@
   <h2>Project brief</h2>
   <p>Explain the project. Every AI at the table sees this on every turn.</p>
   <textarea id="briefText" placeholder="Example: a medieval tower defense game on Roblox. Players place towers, earn gold per wave, and unlock upgrades."></textarea>
+  <div class="sec">Project folder</div>
+  <p style="margin:0">Pick a folder and, under Team, let each model read files, propose edits or propose commands. Nothing is changed or run until you approve it in the chat.</p>
+  <div class="folder-row"><input class="field mono" id="folderPath" readonly placeholder="No folder chosen">
+    <button class="small-btn" id="folderPick">Choose…</button><button class="small-btn" id="folderClear">Clear</button></div>
   <div class="dlg-row">
     <button class="ghost" id="briefClear">Clear</button>
     <button class="ghost" id="briefCancel">Cancel</button>
@@ -243,8 +279,9 @@
   </div>
 </dialog>
 
-<dialog id="teamDlg">
+<dialog id="teamDlg" class="wide">
   <h2>Team</h2>
+  <p>Read, Edit and Run work in the project folder (set it under Project brief). Edits and commands always wait for your approval.</p>
   <p>One director, managers under it, and one shared pool of workers. A manager grabs whichever worker is free,
      a worker serves one manager at a time, and a manager can do a small job itself instead of waiting.
      Each round, free models get 5 turns and paid models get 10.</p>
@@ -255,6 +292,8 @@
 <dialog id="scanDlg">
   <h2>Found on this PC</h2>
   <p>Parley found these AI tools and keys. Tick the ones you want at the table; you can change this any time under Keys.</p>
+  <label class="sec" for="scanName" style="display:block;margin-top:4px">Your name (your models go by @model.yourname)</label>
+  <input class="field" id="scanName" maxlength="12" placeholder="e.g. sam" style="margin-bottom:8px">
   <div id="foundRows"></div>
   <div class="note" id="scanNote"></div>
   <div class="dlg-row"><button class="ghost" id="scanSkip">Not now</button><button class="go" id="scanConnect">Connect</button></div>
@@ -322,6 +361,13 @@ let seats = [], builtins = [], providers = [], mode = 'auto', running = false, t
 let mySeats = JSON.parse(localStorage.rtSeats || '[]');  // seats the user added: {id, name, provider, model, base, paid}
 const PALETTE = ['#7fd1c7', '#e6a3d0', '#a7c957', '#f4a261', '#90b4ff', '#d4a5ff', '#ffd166', '#ef8f7a'];
 const busy = new Set();   // seats waiting on a reply right now
+let channel = 'team';     // 'team' or a seat id (a DM tab)
+const dms = {};           // seat id -> DM log
+const unread = new Set();
+const dmBusy = new Set(); // seats answering in a DM
+let folder = localStorage.rtFolder || '';
+const perms = JSON.parse(localStorage.rtPerms || '{}');  // seat id -> {read, edit, run}
+const permOf = id => (folder && perms[id]) || {};
 let serving = {};          // worker id -> manager name it is working for
 let brief = localStorage.rtBrief || '';
 let log = [];   // {id (null = you, 'div' = divider), who, text, time, error, role}
@@ -337,9 +383,73 @@ const left = s => cap(s) - (used[s.id] || 0);
 const canSpeak = s => left(s) > 0;
 const newRound = () => { used = {}; };
 
+const MENTION = /@([\w]+(?:\.[\w]+)*)/g;
 function mentions(text) {
-  const names = [...text.matchAll(/@(\w+)/g)].map(m => m[1].toLowerCase());
+  const names = [...text.matchAll(MENTION)].map(m => m[1].toLowerCase());
   return active().filter(s => names.includes(s.name.toLowerCase()));
+}
+const myOwner = () => (localStorage.rtName || 'me').replace(/[^\w]/g, '').toLowerCase().slice(0, 12) || 'me';
+const OWNER_COLORS = ['#e8a35c', '#7fd1c7', '#e6a3d0', '#a7c957', '#90b4ff'];
+function ownerColor(o) { let h = 0; for (const c of o) h = (h * 31 + c.charCodeAt(0)) >>> 0; return OWNER_COLORS[h % OWNER_COLORS.length]; }
+// Give every seat a handle "<model>.<owner>"; a second copy from the same owner gets a number.
+function assignHandles(list) {
+  const taken = {};
+  for (const s of list) {
+    s.label = s.label || s.name;
+    const base = (s.label.replace(/[^\w]/g, '').toLowerCase() || 'model') + '.' + (s.ownerName ? s.ownerName.replace(/[^\w]/g, '').toLowerCase() : myOwner());
+    taken[base] = (taken[base] || 0) + 1;
+    s.name = taken[base] > 1 ? base + taken[base] : base;
+  }
+  return list;
+}
+function handleHtml(s) {
+  const i = s.name.indexOf('.');
+  if (i < 0) return esc(s.name);
+  const owner = s.name.slice(i + 1).replace(/\d+$/, '');
+  return `${esc(s.name.slice(0, i))}<span class="own" style="color:${ownerColor(owner)}">${esc(s.name.slice(i))}</span>`;
+}
+
+// What a seat may do in the project folder, told to it as part of the brief.
+async function workspaceText(s) {
+  const p = permOf(s.id);
+  if (!p.read && !p.edit && !p.run) return '';
+  let files = [];
+  try { files = await invoke('list_files', {folder}); } catch {}
+  const lines = ['', 'You have access to the project folder. These rules override the length limit above when you work on files.'];
+  if (files.length) lines.push('Files (up to 150):', files.slice(0, 150).join(NL));
+  if (p.read) lines.push('To read files, reply with only one or more blocks like:', '```read path/to/file```', 'and the contents come back to you.');
+  if (p.edit) lines.push('To change or create a file, include a block with the path and the COMPLETE new file content:', '```edit path/to/file', '...entire file...', '```');
+  if (p.run) lines.push('To run a shell command in the project folder, include:', '```run', 'the command', '```');
+  if (p.edit || p.run) lines.push('Edits and commands only happen after the human approves them, and you will see the results in the chat.');
+  return lines.join(NL);
+}
+const READ_RE = /```read\s+([^\n`]+?)\s*```/g;
+
+// One reply from a seat, whoever runs it. Handles file reads (up to 2 rounds) without approval.
+async function callSeat(s, history, work = null) {
+  const extra = await workspaceText(s);
+  const others = active().filter(o => o.id !== s.id).map(o => o.name);
+  const theBrief = (brief + extra).trim();
+  let h = history.slice();
+  for (let round = 0; ; round++) {
+    let res;
+    const api = s.provider ? {name: s.name, provider: s.provider, model: s.model, base: s.base || null} : null;
+    if (s.owner) res = await remoteAsk(s, {topic, brief: theBrief, history: h, others, work, name: s.name});  // a friend's model
+    else {
+      try { res = {text: await invoke('say', {seat: s.id, topic, brief: theBrief, history: h, others, work, api, asName: s.name})}; }
+      catch (e) { res = {error: String(e)}; }
+    }
+    if (res.error || !permOf(s.id).read || round >= 2) return res;
+    const wanted = [...res.text.matchAll(READ_RE)].map(m => m[1].trim()).slice(0, 5);
+    const leftover = res.text.replace(READ_RE, '').trim();
+    if (!wanted.length || leftover.length > 40) return res;  // a real answer, not just read requests
+    const parts = [];
+    for (const path of wanted) {
+      try { parts.push(`--- ${path} ---${NL}${await invoke('read_file', {folder, path})}`); }
+      catch (e) { parts.push(`--- ${path} ---${NL}(${String(e)})`); }
+    }
+    h = h.concat([{who: s.name, text: res.text}, {who: 'Parley', text: `Files you asked for:${NL}${parts.join(NL + NL)}`}]);
+  }
 }
 
 async function ask(id, work = null, label = null) {
@@ -347,19 +457,114 @@ async function ask(id, work = null, label = null) {
   used[id] = (used[id] || 0) + 1;
   busy.add(id); render();
   const history = log.filter(m => m.id !== 'div' && !m.error).map(m => ({who: m.who, text: m.text}));
-  const others = active().filter(o => o.id !== id).map(o => o.name);
-  let res;
-  const api = s.provider ? {name: s.name, provider: s.provider, model: s.model, base: s.base || null} : null;
-  if (s.owner) res = await remoteAsk(s, {topic, brief, history, others, work, name: s.name});  // a friend's model
-  else {
-    try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work, api, asName: null})}; }
-    catch (e) { res = {error: String(e)}; }
-  }
+  const res = await callSeat(s, history, work);
   busy.delete(id);
-  log.push({id, who: s.name, time: clock(), role: label || (work ? work.role : null),
-            text: res.error || res.text, error: !!res.error});
+  const entry = {id, who: s.name, time: clock(), role: label || (work ? work.role : null),
+            text: res.error || res.text, error: !!res.error};
+  if (!res.error) entry.actions = parseActions(s, res.text);
+  log.push(entry);
   render();
   return res.error ? null : res.text;
+}
+
+// ---- DMs: one-on-one with a seat, outside the team channel and its turn limits
+async function dmSend(id, text) {
+  const s = seatOf(id) || localSeats().find(x => x.id === id);
+  if (!s || dmBusy.has(id)) return;
+  const list = (dms[id] = dms[id] || []);
+  list.push({id: null, who: me(), text, time: clock()});
+  dmBusy.add(id); render();
+  const history = list.filter(m => !m.error).map(m => ({who: m.who, text: m.text}));
+  const res = await callSeat(s, history);
+  dmBusy.delete(id);
+  const entry = {id, who: s.name, time: clock(), text: res.error || res.text, error: !!res.error};
+  if (!res.error) entry.actions = parseActions(s, res.text);
+  list.push(entry);
+  if (channel !== id) unread.add(id);
+  render();
+}
+
+// ---- Workspace actions: edits and commands a model proposed, waiting for approval
+const EDIT_RE = /```edit\s+([^\n`]+)\n([\s\S]*?)```/g, RUN_RE = /```run\s*\n([\s\S]*?)```/g;
+function parseActions(s, text) {
+  const p = permOf(s.id), out = [];
+  if (p.edit) for (const m of text.matchAll(EDIT_RE)) out.push({kind: 'edit', path: m[1].trim(), content: m[2], state: 'pending', seat: s.id});
+  if (p.run) for (const m of text.matchAll(RUN_RE)) out.push({kind: 'run', cmd: m[1].trim(), state: 'pending', seat: s.id});
+  return out.length ? out : undefined;
+}
+
+// Line diff (longest common subsequence). Big files fall back to showing the new text.
+function lineDiff(a, b) {
+  const x = a.split(NL), y = b.split(NL);
+  if (x.length * y.length > 4e6) return y.map(t => ['add', t]);
+  const n = x.length, m = y.length, L = Array.from({length: n + 1}, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (x[i] === y[j]) { out.push(['same', x[i]]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) out.push(['del', x[i++]]);
+    else out.push(['add', y[j++]]);
+  }
+  while (i < n) out.push(['del', x[i++]]);
+  while (j < m) out.push(['add', y[j++]]);
+  return out;
+}
+
+function sysNote(text) {
+  const list = channel === 'team' ? log : (dms[channel] = dms[channel] || []);
+  list.push({id: 'sys', who: 'Parley', text, time: clock()});
+}
+
+async function act(a, verb) {
+  if (a.state !== 'pending' && verb !== 'diff') return;
+  if (verb === 'reject') { a.state = 'rejected'; return render(); }
+  if (verb === 'diff') {
+    if (a.diff) { a.diff = null; return render(); }
+    let old = '';
+    try { old = await invoke('read_file', {folder, path: a.path}); } catch { old = ''; }
+    a.diff = lineDiff(old, a.content);
+    return render();
+  }
+  const p = permOf(a.seat);
+  if (a.kind === 'edit' && !p.edit || a.kind === 'run' && !p.run) { a.state = 'not allowed any more'; return render(); }
+  a.state = 'working…'; render();
+  try {
+    if (a.kind === 'edit') {
+      await invoke('write_file', {folder, path: a.path, content: a.content});
+      a.state = 'applied'; sysNote(`Applied the edit to ${a.path}.`);
+    } else {
+      const r = await invoke('run_command', {folder, command: a.cmd});
+      a.state = r.code === 0 ? 'ran' : `exit ${r.code ?? 'timeout'}`;
+      sysNote(`Ran \`${a.cmd}\` (exit ${r.code ?? 'timeout'}):${NL}\`\`\`${NL}${r.output.trim() || '(no output)'}${NL}\`\`\``);
+    }
+  } catch (e) { a.state = 'failed: ' + String(e); }
+  render();
+}
+
+// Message text: fenced code becomes a copyable block; edit/run blocks become approval cards.
+function richText(m) {
+  const acts = m.actions || [];
+  let ai = 0, out = '', last = 0;
+  const re = /```(\w+)?([^\n`]*)\n?([\s\S]*?)```/g;
+  for (const f of m.text.matchAll(re)) {
+    out += fmt(m.text.slice(last, f.index));
+    last = f.index + f[0].length;
+    const kind = (f[1] || '').toLowerCase();
+    const a = (kind === 'edit' || kind === 'run') ? acts[ai] : null;
+    if (a && a.kind === kind) {
+      const key = `${m.__k}:${ai++}`;
+      const st = a.state === 'pending' ? '' : `<span class="state ${a.state === 'applied' || a.state === 'ran' ? 'ok' : a.state === 'rejected' ? '' : 'bad'}">${esc(a.state)}</span>`;
+      out += `<div class="action"><div class="what">${a.kind === 'edit' ? 'Edit' : 'Run'} <code>${esc(a.kind === 'edit' ? a.path : a.cmd)}</code>${st}</div>
+        ${a.state === 'pending' ? `<div class="btns">${a.kind === 'edit' ? `<button class="small-btn" data-act="diff" data-k="${key}">${a.diff ? 'Hide diff' : 'Show diff'}</button>` : ''}
+          <button class="go" data-act="approve" data-k="${key}">Approve</button><button class="small-btn" data-act="reject" data-k="${key}">Reject</button></div>` : ''}
+        ${a.diff ? `<div class="diff">${a.diff.map(([t, l]) => `<div class="${t}">${t === 'add' ? '+' : t === 'del' ? '-' : ' '} ${esc(l)}</div>`).join('')}</div>` : ''}</div>`;
+    } else if (kind === 'read') {
+      out += `<div class="action"><div class="what">Read <code>${esc((f[2] + f[3]).trim())}</code></div></div>`;
+    } else {
+      out += `<pre><button class="copy" data-copy>Copy</button><code>${esc(f[3])}</code></pre>`;
+    }
+  }
+  return out + fmt(m.text.slice(last));
 }
 
 // Next speaker: whoever the last message @pinged, else round-robin after the last speaker.
@@ -415,7 +620,7 @@ function team() {
 function assignments(text, group) {
   const out = {}; let cur = null;
   for (const line of text.split(NL)) {
-    const m = line.match(/^\s*[-*]?\s*@?([\w-]+)\s*[:\-–]\s*(.*)$/);
+    const m = line.match(/^\s*[-*]?\s*@?([\w.-]+?)\s*[:\-–]\s*(.*)$/);
     const s = m && group.find(g => g.name.toLowerCase() === m[1].toLowerCase());
     if (s) { cur = s.id; out[cur] = m[2]; }
     else if (cur && line.trim()) out[cur] += NL + line.trim();
@@ -505,6 +710,7 @@ async function runChain(task, who = me()) {
 
 async function send() {
   const box = $('#input'), text = box.value.trim();
+  if (channel !== 'team') { if (text) { box.value = ''; dmSend(channel, text); } return; }
   if (room.role === 'guest') { if (text) { roomSend({type: 'chat', text}); box.value = ''; } return; }
   return handleInput(text, me());
 }
@@ -541,7 +747,7 @@ async function handleInput(text, who) {
 }
 
 function fmt(text) {
-  return esc(text).replace(/@(\w+)/g, (m, n) => seats.some(s => s.name.toLowerCase() === n.toLowerCase()) ? `<span class="at">${m}</span>` : m);
+  return esc(text).replace(MENTION, (m, n) => seats.some(s => s.name.toLowerCase() === n.toLowerCase()) ? `<span class="at">${m}</span>` : m);
 }
 
 // Seat positions: a circle, or in Chain mode a triangle (director top, managers middle, workers bottom).
@@ -585,7 +791,7 @@ function render() {
     const state = s.unavailable ? s.unavailable : off.has(s.id) ? 'off' : busy.has(s.id) ? (serving[s.id] ? `working for ${serving[s.id]}` : 'thinking')
       : mode === 'direct' && target === s.id ? 'talking to you' : mode === 'chain' ? roleOf(s.id) : 'listening';
     const turnsLeft = isOff ? '' : ` · ${left(s)}/${cap(s)} left`;
-    el.innerHTML = `<div class="avatar">${esc(s.letter)}</div><div class="name">${esc(s.name)}<span class="tier${s.paid ? ' paid' : ''}">${s.paid ? 'paid' : 'free'}</span></div>
+    el.innerHTML = `<div class="avatar">${esc(s.letter)}</div><div class="name">${handleHtml(s)}<span class="tier${s.paid ? ' paid' : ''}">${s.paid ? 'paid' : 'free'}</span></div>
       <div class="model mono" title="${esc(s.model)}">${esc(s.model)}</div>
       <div class="state">${esc(state)}${turnsLeft}</div>`;
     el.title = s.unavailable ? `Needs setup: ${s.unavailable}` : '';
@@ -630,49 +836,70 @@ function render() {
   const broken = seats.filter(s => s.unavailable);
   $('#setup').textContent = broken.length ? `${broken.length} seat${broken.length > 1 ? 's need' : ' needs'} setup (hover for why)` : '';
 
+  // tabs: the team channel plus one DM per seat you can talk to
+  const dmSeats = room.role === 'guest' ? assignHandles(localSeats()).filter(s => !s.unavailable && !off.has(s.id)) : act;
+  if (channel !== 'team' && !dmSeats.some(s => s.id === channel)) channel = 'team';
+  $('#tabs').innerHTML = `<button class="tab${channel === 'team' ? ' on' : ''}" data-ch="team">Team</button>` + dmSeats.map(s =>
+    `<button class="tab${channel === s.id ? ' on' : ''}" data-ch="${esc(s.id)}" style="--c:${s.color}"><i></i>@${esc(s.name)}${unread.has(s.id) ? '<b></b>' : ''}</button>`).join('');
+  const dmSeat = channel === 'team' ? null : dmSeats.find(s => s.id === channel);
+  const shown = dmSeat ? (dms[channel] || []) : log;
+
   // transcript
   const logEl = $('#log');
   const stick = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
-  if (!log.length && !busy.size) {
+  if (dmSeat && !shown.length && !dmBusy.has(channel)) {
+    logEl.innerHTML = `<div class="empty-log"><b>@${esc(dmSeat.name)}</b>A private chat with ${esc(dmSeat.label || dmSeat.name)}. No turn limits here, and nobody else sees it.</div>`;
+  } else if (!dmSeat && !log.length && !busy.size) {
     logEl.innerHTML = `<div class="empty-log"><b>Pull up a chair</b>${
       mode === 'auto' ? 'Give them a topic and press Start. They take turns until everyone uses their turns; you can jump in any time.'
       : mode === 'group' ? 'Say something. Everyone answers, or just the ones you @ping.'
       : mode === 'chain' ? 'Give the team a task. The director splits it between the managers. Each manager grabs free workers from the shared pool (or does small jobs itself), and the reports come back up to you.'
       : 'Pick a seat, then chat one on one.'}</div>`;
   } else {
-    logEl.innerHTML = log.map(m => {
+    const thinking = (dmSeat ? (dmBusy.has(channel) ? [channel] : []) : [...busy])
+      .map(id => seatOf(id) || dmSeats.find(x => x.id === id)).filter(Boolean);
+    logEl.innerHTML = shown.map((m, idx) => {
       if (m.id === 'div') return `<div class="divider">${esc(m.text)}</div>`;
-      const s = m.id && seatOf(m.id);
-      return `<div class="msg${m.id ? '' : ' you'}${m.error ? ' error' : ''}" style="--c:${s ? s.color : '#3a342e'}">
+      m.__k = `${channel}:${idx}`;
+      const s = m.id && m.id !== 'sys' && (seatOf(m.id) || dmSeats.find(x => x.id === m.id));
+      return `<div class="msg${m.id ? '' : ' you'}${m.id === 'sys' ? ' sys' : ''}${m.error ? ' error' : ''}" style="--c:${s ? s.color : '#3a342e'}">
         <div class="mini">${s ? esc(s.letter) : esc((m.who || 'Y')[0].toUpperCase())}</div>
         <div><div class="who"><b>${esc(m.who)}</b><span>${m.role ? esc(m.role) + ' · ' : ''}${m.error ? 'error · ' : ''}${esc(m.time || '')}</span></div>
-        <div class="body">${fmt(m.text)}</div></div></div>`;
-    }).join('') + [...busy].map(seatOf).map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${esc(b.letter)}</div>
+        <div class="body">${richText(m)}</div></div></div>`;
+    }).join('') + thinking.map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${esc(b.letter)}</div>
         <div><div class="who"><b>${esc(b.name)}</b><span>${serving[b.id] ? 'working for ' + esc(serving[b.id]) : 'thinking'}</span></div>
         <div class="typing"><i></i><i></i><i></i></div></div></div>`).join('');
   }
   if (stick) logEl.scrollTop = logEl.scrollHeight;
 
-  $('#chips').innerHTML = mode === 'chain' ? '' : act.map(s => `<button class="chip" data-name="${esc(s.name)}" style="--c:${s.color}"><i></i>@${esc(s.name)}</button>`).join('');
+  $('#chips').innerHTML = mode === 'chain' || dmSeat ? '' : act.map(s => `<button class="chip" data-name="${esc(s.name)}" style="--c:${s.color}"><i></i>@${esc(s.name)}</button>`).join('');
   $('#input').placeholder = mode === 'auto' ? (running ? 'Jump in, or type @ to ping one AI…' : 'Give them a topic…')
     : mode === 'group' ? 'Say something, or @ping one AI…'
     : mode === 'chain' ? (running ? 'The team is working…' : 'Give the team a task…')
     : `Talk to ${target ? seatOf(target).name : 'someone'}…`;
-  $('#send').textContent = mode === 'auto' && !running ? 'Start' : mode === 'chain' ? 'Delegate' : 'Send';
-  $('#send').disabled = !act.length || (mode !== 'auto' && running);
+  $('#send').textContent = dmSeat ? 'Send' : mode === 'auto' && !running ? 'Start' : mode === 'chain' ? 'Delegate' : 'Send';
+  $('#send').disabled = dmSeat ? dmBusy.has(channel) : !act.length || (mode !== 'auto' && running);
+  if (dmSeat) $('#input').placeholder = `Message @${dmSeat.name}…`;
   $('#stop').hidden = !running;
   roomAfterRender();
 }
 
 function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
-    <span class="mini">${esc(s.letter)}</span><b>${esc(s.name)}</b>
+    <span class="mini">${esc(s.letter)}</span><b>${handleHtml(s)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
+    <span class="perm">${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
     <select data-id="${esc(s.id)}">${['director', 'manager', 'worker'].map(r =>
       `<option value="${esc(r)}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
   </div>`).join('');
 }
 $('#teamRows').onchange = e => {
+  if (e.target.dataset.perm) {
+    const id = e.target.dataset.pid;
+    perms[id] = {...(perms[id] || {}), [e.target.dataset.perm]: e.target.checked};
+    localStorage.rtPerms = JSON.stringify(perms);
+    return;
+  }
   const id = e.target.dataset.id, r = e.target.value;
   if (r === 'director') seats.forEach(s => { if (roleOf(s.id) === 'director') roles[s.id] = 'manager'; });  // only one director
   roles[id] = r;
@@ -687,6 +914,28 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   render();
 });
 $('#send').onclick = send;
+$('#tabs').onclick = e => {
+  const t = e.target.closest('[data-ch]'); if (!t) return;
+  channel = t.dataset.ch; unread.delete(channel); render(); $('#input').focus();
+};
+$('#log').onclick = e => {
+  const c = e.target.closest('[data-copy]');
+  if (c) { navigator.clipboard.writeText(c.nextElementSibling.textContent).then(() => { c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'Copy'; }, 1500); }); return; }
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const [ch, idx, ai] = b.dataset.k.split(':');
+  const list = ch === 'team' ? log : dms[ch];
+  const a = list && list[+idx] && list[+idx].actions && list[+idx].actions[+ai];
+  if (a) act(a, b.dataset.act);
+};
+const showFolder = () => { $('#folderPath').value = folder; };
+$('#folderPick').onclick = async () => {
+  try {
+    const picked = await invoke('plugin:dialog|open', {options: {directory: true, multiple: false, title: 'Choose the project folder'}});
+    if (typeof picked === 'string' && picked) { folder = picked; localStorage.rtFolder = folder; showFolder(); render(); }
+  } catch (e) { $('#folderPath').value = 'Could not open the folder picker: ' + String(e); }
+};
+$('#folderClear').onclick = () => { folder = ''; localStorage.rtFolder = ''; showFolder(); render(); };
+showFolder();
 $('#briefBtn').onclick = () => { $('#briefText').value = brief; $('#briefDlg').showModal(); };
 $('#briefCancel').onclick = () => $('#briefDlg').close();
 $('#briefClear').onclick = () => { $('#briefText').value = ''; };
@@ -721,7 +970,7 @@ function localSeats() {
 }
 function mergeSeats() {
   if (room.role === 'guest') return roomSendSeats();  // a guest's table shows the host's seats
-  seats = localSeats().concat(remoteSeats());
+  seats = assignHandles(localSeats().concat(remoteSeats()));
 }
 async function reload() {
   [builtins, providers] = await Promise.all([invoke('seats'), invoke('providers')]);
@@ -812,16 +1061,16 @@ const word = (v, n) => str(v, 200).replace(/[^\w]/g, '').slice(0, n);
 const color = v => /^#[0-9a-f]{6}$/i.test(v) ? v : '#8f867c';
 const num = (v, lo, hi) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : lo;
 function cleanSeat(r) {
-  const name = word(r && r.name, 24) || 'Model';
+  const name = str(r && r.name, 40).replace(/[^\w.]/g, '') || 'model';
   const letter = str(r && r.letter, 1).toUpperCase();
-  return {id: word(r && r.id, 40), name, letter: /^[A-Z0-9]$/.test(letter) ? letter : name[0].toUpperCase(),
+  return {id: word(r && r.id, 40), name, label: word(r && r.label, 24) || name.split('.')[0], letter: /^[A-Z0-9]$/.test(letter) ? letter : name[0].toUpperCase(),
     color: color(r && r.color), model: str(r && r.model, 80), paid: !!(r && r.paid),
     unavailable: r && r.unavailable ? str(r.unavailable, 80) : null};
 }
 function cleanLogEntry(e) {
   if (!e || typeof e !== 'object') return null;
   const id = e.id === null ? null : str(e.id, 80);
-  return {id, who: str(e.who, 40), text: str(e.text, 8000), time: str(e.time, 16), role: e.role ? str(e.role, 40) : null, error: !!e.error};
+  return {id, who: str(e.who, 40).replace(/[^\w. -]/g, ''), text: str(e.text, 8000), time: str(e.time, 16), role: e.role ? str(e.role, 40) : null, error: !!e.error};
 }
 const hostId = () => room.members.find(x => x.host)?.id;
 
@@ -831,12 +1080,12 @@ function remoteSeats() {
     const who = room.members.find(m => m.id === memberId);
     if (!who) return [];
     return list.map(r => ({...r, id: `r:${memberId}:${r.id}`, remoteId: r.id, owner: memberId,
-      name: `${r.name}_${who.name}`.slice(0, 24), ownerName: who.name}));
+      label: r.label || r.name, ownerName: who.name}));
   });
 }
-const shareable = s => ({id: s.id, name: s.name, letter: s.letter, color: s.color, model: s.model, paid: s.paid,
+const shareable = s => ({id: s.id, name: s.name, label: s.label || s.name, letter: s.letter, color: s.color, model: s.model, paid: s.paid,
   unavailable: s.unavailable || (off.has(s.id) ? 'turned off by its owner' : null)});
-function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: localSeats().map(shareable)}); }
+function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: assignHandles(localSeats()).map(shareable)}); }
 
 function remoteAsk(s, payload) {
   return new Promise(resolve => {
@@ -1018,6 +1267,7 @@ function openScan(list) {
       <b>${esc(f.name)}</b><span>${added ? 'already at the table' : esc(f.how)}</span></label>`;
   }).join('');
   $('#scanDlg').dataset.ids = JSON.stringify(list.map(f => f.id));
+  $('#scanName').value = localStorage.rtName || '';
   if (!$('#scanDlg').open) $('#scanDlg').showModal();
 }
 $('#scanSkip').onclick = () => {
@@ -1026,6 +1276,8 @@ $('#scanSkip').onclick = () => {
   $('#scanDlg').close();
 };
 $('#scanConnect').onclick = async () => {
+  const nm = $('#scanName').value.replace(/[^\w]/g, '').slice(0, 12);
+  if (nm) { localStorage.rtName = nm; $('#roomName').value = nm; }
   const boxes = [...document.querySelectorAll('#foundRows input')];
   $('#scanNote').textContent = 'Connecting…';
   for (const b of boxes) {
