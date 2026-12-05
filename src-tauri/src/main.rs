@@ -206,7 +206,7 @@ fn list_files(folder: String) -> Result<Vec<String>, String> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+            if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) || is_secret(&name) {
                 continue;
             }
             let path = e.path();
@@ -228,8 +228,19 @@ fn list_files(folder: String) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Files a model may never read: anything hidden (.env, .git, .ssh ...) and common key files.
+fn is_secret(rel: &str) -> bool {
+    let lower = rel.to_lowercase().replace('\\', "/");
+    lower.split('/').any(|part| part.starts_with('.'))
+        || [".pem", ".key", ".pfx", ".p12", ".keystore", ".kdbx"].iter().any(|ext| lower.ends_with(ext))
+        || lower.rsplit('/').next().is_some_and(|name| name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name.contains("credentials") || name.contains("secret"))
+}
+
 #[tauri::command]
 fn read_file(folder: String, path: String) -> Result<String, String> {
+    if is_secret(&path) {
+        return Err(format!("{path} looks private (hidden or a key file), so it isn't shared"));
+    }
     let full = confined(&folder, &path)?;
     let bytes = std::fs::read(&full).map_err(|_| format!("can't read {path}"))?;
     if bytes.len() > 200_000 {
@@ -797,6 +808,10 @@ mod tests {
         assert_eq!(list_files(root.clone()).unwrap(), vec!["src/a.txt".to_string()]);
         let r = tauri::async_runtime::block_on(run_command(root.clone(), "echo parley-ok".into())).unwrap();
         assert!(r.output.contains("parley-ok") && r.code == Some(0));
+        for secret in [".env", "config/.env.local", "certs/server.pem", "id_rsa", "aws_credentials.json", ".git/config"] {
+            assert!(is_secret(secret), "{secret}");
+        }
+        assert!(!is_secret("src/main.rs") && !is_secret("README.md"));
         // A dangling link inside the folder that points outside must be refused.
         #[cfg(windows)]
         let linked = std::os::windows::fs::symlink_file(env::temp_dir().join("parley-outside.txt"), dir.join("link.txt")).is_ok();

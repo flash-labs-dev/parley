@@ -417,7 +417,7 @@ async function workspaceText(s) {
   try { files = await invoke('list_files', {folder}); } catch {}
   const lines = ['', 'You have access to the project folder. These rules override the length limit above when you work on files.'];
   if (files.length) lines.push('Files (up to 150):', files.slice(0, 150).join(NL));
-  if (p.read) lines.push('To read files, reply with only one or more blocks like:', '```read path/to/file```', 'and the contents come back to you.');
+  if (p.read && !s.owner) lines.push('To read files, reply with only one or more blocks like:', '```read path/to/file```', 'and the contents come back to you.');
   if (p.edit) lines.push('To change or create a file, include a block with the path and the COMPLETE new file content:', '```edit path/to/file', '...entire file...', '```');
   if (p.run) lines.push('To run a shell command in the project folder, include:', '```run', 'the command', '```');
   if (p.edit || p.run) lines.push('Edits and commands only happen after the human approves them, and you will see the results in the chat.');
@@ -434,12 +434,13 @@ async function callSeat(s, history, work = null) {
   for (let round = 0; ; round++) {
     let res;
     const api = s.provider ? {name: s.name, provider: s.provider, model: s.model, base: s.base || null} : null;
-    if (s.owner) res = await remoteAsk(s, {topic, brief: theBrief, history: h, others, work, name: s.name});  // a friend's model
+    if (s.owner) res = await remoteAsk(s, {topic, brief: theBrief, others, work, name: s.name,  // a friend's model
+      history: h.map(x => x.who === 'Parley' ? {who: 'Parley', text: '(a workspace result, kept on the host PC)'} : x)});
     else {
       try { res = {text: await invoke('say', {seat: s.id, topic, brief: theBrief, history: h, others, work, api, asName: s.name})}; }
       catch (e) { res = {error: String(e)}; }
     }
-    if (res.error || !permOf(s.id).read || round >= 2) return res;
+    if (res.error || !permOf(s.id).read || s.owner || round >= 2) return res;
     const wanted = [...res.text.matchAll(READ_RE)].map(m => m[1].trim()).slice(0, 5);
     const leftover = res.text.replace(READ_RE, '').trim();
     if (!wanted.length || leftover.length > 40) return res;  // a real answer, not just read requests
@@ -485,6 +486,8 @@ async function dmSend(id, text) {
 }
 
 // ---- Workspace actions: edits and commands a model proposed, waiting for approval
+const SNEAKY = /[\u0000-\u0008\u000B-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
+const reveal = t => esc(t).replace(/[\u0000-\u0008\u000B-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, c => `<b style="color:var(--bad)">[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]</b>`);
 const EDIT_RE = /```edit\s+([^\n`]+)\n([\s\S]*?)```/g, RUN_RE = /```run\s*\n([\s\S]*?)```/g;
 function parseActions(s, text) {
   const p = permOf(s.id), out = [];
@@ -518,6 +521,8 @@ function sysNote(text) {
 async function act(a, verb) {
   if (a.state !== 'pending' && verb !== 'diff') return;
   if (verb === 'reject') { a.state = 'rejected'; return render(); }
+  if (verb === 'approve' && SNEAKY.test(a.kind === 'edit' ? a.path : a.cmd)) { a.state = 'refused: hidden characters'; return render(); }
+  if (verb === 'approve' && a.kind === 'edit' && !a.diff) return;  // look at the diff first
   if (verb === 'diff') {
     if (a.diff) { a.diff = null; return render(); }
     let old = '';
@@ -554,9 +559,9 @@ function richText(m) {
     if (a && a.kind === kind) {
       const key = `${m.__k}:${ai++}`;
       const st = a.state === 'pending' ? '' : `<span class="state ${a.state === 'applied' || a.state === 'ran' ? 'ok' : a.state === 'rejected' ? '' : 'bad'}">${esc(a.state)}</span>`;
-      out += `<div class="action"><div class="what">${a.kind === 'edit' ? 'Edit' : 'Run'} <code>${esc(a.kind === 'edit' ? a.path : a.cmd)}</code>${st}</div>
+      out += `<div class="action"><div class="what">${a.kind === 'edit' ? 'Edit' : 'Run'} <code>${reveal(a.kind === 'edit' ? a.path : a.cmd)}</code>${st}</div>
         ${a.state === 'pending' ? `<div class="btns">${a.kind === 'edit' ? `<button class="small-btn" data-act="diff" data-k="${key}">${a.diff ? 'Hide diff' : 'Show diff'}</button>` : ''}
-          <button class="go" data-act="approve" data-k="${key}">Approve</button><button class="small-btn" data-act="reject" data-k="${key}">Reject</button></div>` : ''}
+          ${a.kind === 'run' || a.diff ? `<button class="go" data-act="approve" data-k="${key}">Approve</button>` : ''}<button class="small-btn" data-act="reject" data-k="${key}">Reject</button></div>` : ''}
         ${a.diff ? `<div class="diff">${a.diff.map(([t, l]) => `<div class="${t}">${t === 'add' ? '+' : t === 'del' ? '-' : ' '} ${esc(l)}</div>`).join('')}</div>` : ''}</div>`;
     } else if (kind === 'read') {
       out += `<div class="action"><div class="what">Read <code>${esc((f[2] + f[3]).trim())}</code></div></div>`;
@@ -1126,7 +1131,7 @@ async function answerAsk(m) {
 function hostSync() {
   clearTimeout(room.syncTimer);
   room.syncTimer = setTimeout(() => roomSend({type: 'sync', topic, brief, mode, running, busy: [...busy], serving,
-    log: log.slice(-80), seats: seats.map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
+    log: log.slice(-80).map(e => e.id === 'sys' ? {...e, text: '(workspace result, kept on the host PC)'} : e), seats: seats.map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
 }
 
 function onRoomMessage(m) {
