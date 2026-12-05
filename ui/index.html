@@ -733,13 +733,30 @@ function pickNext() {
   return null;
 }
 
+// The director steers Auto: every few replies it checks the chat isn't stuck on one point, moves it to a
+// new angle, and @pings who should answer next (the next speaker follows @pings).
+const STEER_EVERY = 4;
+async function steer() {
+  const d = team().director;
+  if (!d || active().length < 3) return;  // a steerer only helps with two or more others
+  const others = active().filter(o => o.id !== d.id).map(o => '@' + o.name).join(', ');
+  used[d.id] = Math.max(0, (used[d.id] || 0) - 1);  // steering doesn't use up the director's turns
+  await ask(d.id, {role: 'director', task:
+    `You are steering this discussion${topic ? ` on "${topic}"` : ''}. Read the chat so far. If people keep circling one point or ` +
+    `drifting into detail, move them on: name one new angle, question or sub-topic that hasn't been covered, and @ping one or two ` +
+    `of ${others} to take it next. If it is going well, push it one step deeper instead. Don't add your own opinion. ` +
+    `One or two short sentences, plain text.`}, 'steering');
+}
+
 async function runAuto() {
   newRound(); running = true; render();
-  let fails = 0;
+  let fails = 0, sinceSteer = 0;
   while (running) {
+    if (sinceSteer >= STEER_EVERY) { sinceSteer = 0; await steer(); if (!running) break; }
     const s = pickNext();
     if (!s) break;  // everyone is out of turns: round over
     fails = (await ask(s.id)) === null ? fails + 1 : 0;
+    if (s.id !== team().director?.id) sinceSteer++;
     if (fails >= 3) break;  // stop burning turns when everyone is erroring
   }
   if (!pickNext()) log.push({id: 'div', text: 'Round over · everyone used their turns'});

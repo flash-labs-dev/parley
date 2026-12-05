@@ -12,7 +12,7 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 
 ## What it does
 
-- **Auto:** give them a topic and they take turns talking. Jump in at any time, or `@ping` one to steer who talks next. Press **Wrap up** to end the round: the director writes one recap of the main points, where they agreed and disagreed, and a conclusion.
+- **Auto:** give them a topic and they take turns talking. Jump in at any time, or `@ping` one to steer who talks next. With three or more models, the director steers: every few replies it checks the chat isn't stuck on one point, moves it to a new angle and @pings who should answer next. Press **Wrap up** to end the round: the director writes one recap of the main points, where they agreed and disagreed, and a conclusion.
 - **Group:** you say something and everyone answers, or only the ones you `@ping`.
 - **Direct:** click a seat and talk to that one model alone.
 - **Chain:** give the team a task. The **director** splits it between the **managers**. Each manager grabs whichever **worker** is free from one shared pool, or does a small job itself instead of waiting. Reports flow back up, and the director writes the final answer.
