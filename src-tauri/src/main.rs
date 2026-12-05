@@ -387,7 +387,7 @@ fn clean(text: &str, name: &str) -> String {
 }
 
 fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>,
-                api: Option<&ApiSeat>) -> Result<String, String> {
+                api: Option<&ApiSeat>, as_name: Option<&str>) -> Result<String, String> {
     let topic: String = topic.chars().take(500).collect();
     let brief: String = brief.trim().chars().take(4000).collect();
     if let Some(a) = api {
@@ -401,7 +401,10 @@ fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &
     if let Some(reason) = availability(s) {
         return Err(reason);
     }
-    let (system, user) = build_prompt(s.name, &topic, &brief, history, others, work);
+    // In a room, a friend's seat is called e.g. "Claude_Ben"; it should know that name is its own.
+    let name: String = as_name.map(|n| n.chars().filter(|c| c.is_alphanumeric() || *c == '_').take(40).collect())
+        .filter(|n: &String| !n.is_empty()).unwrap_or_else(|| s.name.to_string());
+    let (system, user) = build_prompt(&name, &topic, &brief, history, others, work);
     let raw = match s.base {
         Some(base) => {
             let model = if s.id == "ollama" { ollama_model() } else { s.model.to_string() };
@@ -409,7 +412,7 @@ fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &
         }
         None => call_cli(s, &system, &user)?,
     };
-    let text = clean(&raw, s.name);
+    let text = clean(&raw, &name);
     Ok(if text.is_empty() { "(said nothing)".into() } else { text })
 }
 
@@ -485,8 +488,10 @@ async fn seats() -> Vec<SeatInfo> {
 
 #[tauri::command]
 async fn say(seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>, work: Option<Work>,
-             api: Option<ApiSeat>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref(), api.as_ref()))
+             api: Option<ApiSeat>, as_name: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref(), api.as_ref(), as_name.as_deref())
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -510,7 +515,7 @@ fn main() {
         println!("models: {:?}", models.map(|m| format!("{} found, e.g. {:?}", m.len(), m.iter().take(3).collect::<Vec<_>>())));
         let seat = ApiSeat { name: "Tester".into(), provider: provider_id, model, base: None };
         let history = vec![Msg { who: "You".into(), text: "thoughts?".into() }];
-        println!("reply: {:?}", say_blocking("", "pineapple on pizza", "", &history, &["Claude".into()], None, Some(&seat)));
+        println!("reply: {:?}", say_blocking("", "pineapple on pizza", "", &history, &["Claude".into()], None, Some(&seat), None));
         return;
     }
     // `parley --selftest` asks every available seat one question and prints the replies.
@@ -528,7 +533,7 @@ fn main() {
                     task: "The human gave the team this task:\nName the shop and plan its opening week.\n\nYour managers: Gemini, Groq. \
                            Split the task into one clear assignment per manager. Reply ONLY with one line per manager, like:\n@Gemini: their assignment".into(),
                 });
-                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref(), None);
+                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref(), None, None);
                 println!("{:<10} {:>5.1}s  {:?}", s.id, t.elapsed().as_secs_f32(), r.map(|t| t.chars().take(120).collect::<String>()));
             })
         }).collect();

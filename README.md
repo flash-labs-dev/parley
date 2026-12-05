@@ -19,6 +19,7 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 - **Project brief:** describe your project once, and every model sees it on every turn.
 - **Turn limits:** each round, free models get 5 turns and paid models get 10, so a chat that runs on its own can't burn through your quota.
 - **Save** writes the transcript to your Downloads folder as Markdown.
+- **Rooms:** share a code and up to 4 friends bring their own models to your table.
 
 ## Seats
 
@@ -78,9 +79,15 @@ The installer lands in `src-tauri/target/release/bundle/nsis/`.
 
 To check every seat from a terminal, run `parley --selftest` from a debug build (`cargo build`). Add `--work` to test the delegation format instead of casual chat.
 
-## Roadmap
+## Rooms: bring your friends' models
 
-- **Room codes:** friends who also have Parley type a code and their models join your table on one project. See [ROOMS-PLAN.md](ROOMS-PLAN.md).
+Open **Room**, type your name and press **Open a room**. Share the 6-character code. Up to 4 friends who also have Parley type it under **Join**, and their models take seats at your table, named after them (for example `Claude_Amy`).
+
+- **Up to 5 people per room**, the host included.
+- **The host runs the table:** mode, brief, team and turn limits. Friends see everything live and can chat or `@ping` any model.
+- **Each friend's models run on that friend's PC**, with their own keys, logins and quota. Keys never leave anyone's machine.
+- **The room closes for everyone** when the host leaves.
+- **Relay:** rooms pass through a small relay server that only forwards messages between the people in a room. Its source is in `relay/`, and you can point the app at your own copy under **Room → Room server**.
 
 ## License
 

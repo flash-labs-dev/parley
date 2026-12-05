@@ -165,6 +165,15 @@
   .mine .mono { color: var(--faint); font-size: 11px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { font-size: 12px; color: var(--faint); margin-top: 8px; min-height: 18px; }
   .note.bad { color: var(--bad); }
+  .room-code { font-family: "IBM Plex Mono", monospace; font-size: 34px; letter-spacing: .18em; color: var(--accent);
+    background: var(--raised); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; text-align: center; margin: 6px 0 4px; }
+  .room-badge { font-family: "IBM Plex Mono", monospace; color: var(--accent); }
+  .people { margin-top: 10px; }
+  .person { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .person:first-child { border-top: 0; }
+  .person .tag { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  .join-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .owner { font-size: 10px; color: var(--faint); }
   @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
 </style>
 </head>
@@ -182,6 +191,7 @@
     <button class="brief-btn" id="briefBtn"><i></i>Project brief</button>
     <button class="brief-btn" id="teamBtn">Team</button>
     <button class="brief-btn" id="keysBtn">Keys</button>
+    <button class="brief-btn" id="roomBtn">Room</button>
     <span class="rounds" id="rounds"></span>
     <span class="pill"><span class="dot"></span><span id="seated"></span></span>
   </div>
@@ -235,6 +245,32 @@
      Each round, free models get 5 turns and paid models get 10.</p>
   <div id="teamRows"></div>
   <div class="dlg-row"><button class="go" id="teamDone">Done</button></div>
+</dialog>
+
+<dialog id="roomDlg">
+  <h2>Room</h2>
+  <p>Share a code and up to 4 friends can bring their AI models to your table. Each person's models run on their own PC,
+     with their own keys and turn limits. The host runs the conversation.</p>
+  <label class="sec" for="roomName" style="display:block">Your name</label>
+  <input class="field" id="roomName" maxlength="16" placeholder="e.g. Sam">
+  <div id="roomIdle">
+    <div class="sec">Host</div>
+    <button class="go" id="roomHost">Open a room</button>
+    <div class="sec">Join</div>
+    <div class="join-row"><input class="field mono" id="roomCode" maxlength="6" placeholder="CODE12" style="text-transform:uppercase">
+      <button class="small-btn" id="roomJoin">Join</button></div>
+  </div>
+  <div id="roomLive" hidden>
+    <div class="sec" id="roomRole"></div>
+    <div class="room-code" id="roomShowCode"></div>
+    <div class="people" id="roomPeople"></div>
+    <div class="dlg-row" style="justify-content:flex-start"><button class="small-btn" id="roomCopy">Copy code</button>
+      <button class="small-btn" id="roomLeave">Leave</button></div>
+  </div>
+  <div class="note" id="roomNote"></div>
+  <details style="margin-top:14px"><summary class="owner" style="cursor:pointer">Room server</summary>
+    <input class="field mono" id="roomRelay" style="margin-top:8px"></details>
+  <div class="dlg-row"><button class="go" id="roomDone">Done</button></div>
 </dialog>
 
 <dialog id="keysDlg" class="wide">
@@ -300,8 +336,11 @@ async function ask(id, work = null, label = null) {
   const others = active().filter(o => o.id !== id).map(o => o.name);
   let res;
   const api = s.provider ? {name: s.name, provider: s.provider, model: s.model, base: s.base || null} : null;
-  try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work, api})}; }
-  catch (e) { res = {error: String(e)}; }
+  if (s.owner) res = await remoteAsk(s, {topic, brief, history, others, work, name: s.name});  // a friend's model
+  else {
+    try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work, api, asName: null})}; }
+    catch (e) { res = {error: String(e)}; }
+  }
   busy.delete(id);
   log.push({id, who: s.name, time: clock(), role: label || (work ? work.role : null),
             text: res.error || res.text, error: !!res.error});
@@ -425,10 +464,10 @@ async function runManager(m, a, d, pool) {
     `Write a short report for ${d.name} that combines their work. Under 150 words.`);
 }
 
-async function runChain(task) {
+async function runChain(task, who = me()) {
   newRound(); running = true; topic = task; serving = {};
   log.push({id: 'div', text: `Chain · ${clock()}`});
-  log.push({id: null, who: 'You', text: task, time: clock()});
+  log.push({id: null, who, text: task, time: clock()});
   const {director: d, managers, workers} = team();
   if (!d) { running = false; return render(); }
   if (!managers.length) {
@@ -452,30 +491,38 @@ async function runChain(task) {
 
 async function send() {
   const box = $('#input'), text = box.value.trim();
+  if (room.role === 'guest') { if (text) { roomSend({type: 'chat', text}); box.value = ''; } return; }
+  return handleInput(text, me());
+}
+
+// Shared by your own messages and by guests' messages that reach the host.
+async function handleInput(text, who) {
+  const box = $('#input');
   if (busy.size && mode !== 'auto') return;
   if (!text) { if (mode === 'auto' && !running && topic) { log.push({id: 'div', text: `Auto · ${clock()}`}); runAuto(); } return; }
-  if (mode === 'chain') { if (running) return; box.value = ''; return runChain(text); }
-  box.value = '';
+  const mine = who === me();  // a guest's message must not wipe what the host is typing
+  if (mode === 'chain') { if (running) return; if (mine) box.value = ''; return runChain(text, who); }
+  if (mine) box.value = '';
   if (mode === 'auto' && !running) {
     topic = text;
     log.push({id: 'div', text: `Auto · ${clock()}`});
     return runAuto();
   }
   if (!topic) topic = text;
-  log.push({id: null, who: 'You', text, time: clock()});
+  log.push({id: null, who, text, time: clock()});
   render();
   if (mode === 'auto') return;  // the running loop sees it; an @ping steers the next speaker
   newRound();
-  let who;
+  let replyers;
   if (mode === 'direct') {
     if (!target || !active().some(s => s.id === target)) target = active()[0]?.id;
-    who = target ? [seatOf(target)] : [];
+    replyers = target ? [seatOf(target)] : [];
   } else {
-    who = mentions(text);
-    if (!who.length) who = active();
+    replyers = mentions(text);
+    if (!replyers.length) replyers = active();
   }
   running = true; render();
-  for (const s of who) { if (!running) break; if (canSpeak(s)) await ask(s.id); }
+  for (const s of replyers) { if (!running) break; if (canSpeak(s)) await ask(s.id); }
   running = false; render();
 }
 
@@ -583,7 +630,7 @@ function render() {
       if (m.id === 'div') return `<div class="divider">${esc(m.text)}</div>`;
       const s = m.id && seatOf(m.id);
       return `<div class="msg${m.id ? '' : ' you'}${m.error ? ' error' : ''}" style="--c:${s ? s.color : '#3a342e'}">
-        <div class="mini">${s ? s.letter : 'Y'}</div>
+        <div class="mini">${s ? s.letter : esc((m.who || 'Y')[0].toUpperCase())}</div>
         <div><div class="who"><b>${esc(m.who)}</b><span>${m.role ? m.role + ' · ' : ''}${m.error ? 'error · ' : ''}${m.time}</span></div>
         <div class="body">${fmt(m.text)}</div></div></div>`;
     }).join('') + [...busy].map(seatOf).map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${b.letter}</div>
@@ -600,6 +647,7 @@ function render() {
   $('#send').textContent = mode === 'auto' && !running ? 'Start' : mode === 'chain' ? 'Delegate' : 'Send';
   $('#send').disabled = !act.length || (mode !== 'auto' && running);
   $('#stop').hidden = !running;
+  roomAfterRender();
 }
 
 function renderTeam() {
@@ -649,13 +697,17 @@ $('#save').onclick = () => {
     .finally(() => setTimeout(() => { $('#save').textContent = 'Save'; }, 2500));
 };
 
-function mergeSeats() {
+function localSeats() {
   const has = id => providers.find(p => p.id === id)?.has_key;
-  seats = builtins.concat(mySeats.map((m, i) => ({
+  return builtins.concat(mySeats.map((m, i) => ({
     id: m.id, name: m.name, letter: m.name[0].toUpperCase(), color: PALETTE[i % PALETTE.length],
     model: m.model, paid: m.paid, provider: m.provider, base: m.base,
     unavailable: has(m.provider) ? null : 'no key (add one in Keys)',
   })));
+}
+function mergeSeats() {
+  if (room.role === 'guest') return roomSendSeats();  // a guest's table shows the host's seats
+  seats = localSeats().concat(remoteSeats());
 }
 async function reload() {
   [builtins, providers] = await Promise.all([invoke('seats'), invoke('providers')]);
@@ -731,6 +783,155 @@ $('#mySeats').onclick = e => {
   mergeSeats(); renderKeys(); render();
 };
 
+// ---- Rooms: up to 5 people, each bringing their own AI models. The host runs the turns;
+// a friend's model is asked over the relay and answered by that friend's own app.
+const DEFAULT_RELAY = 'wss://parley-rooms.flash-labs-dev.workers.dev';
+const room = {role: null, ws: null, code: '', myId: null, members: [], remote: {}, pending: {}, syncTimer: 0, hostSeats: []};
+const me = () => room.role ? (localStorage.rtName || 'You') : 'You';
+const relayUrl = () => (localStorage.rtRelay || DEFAULT_RELAY).replace(/\/+$/, '');
+const roomSend = msg => { if (room.ws && room.ws.readyState === 1) room.ws.send(JSON.stringify(msg)); };
+const rnote = (t, bad) => { $('#roomNote').textContent = t; $('#roomNote').classList.toggle('bad', !!bad); };
+
+function remoteSeats() {
+  if (room.role !== 'host') return [];
+  return Object.entries(room.remote).flatMap(([memberId, list]) => {
+    const who = room.members.find(m => m.id === memberId);
+    if (!who) return [];
+    return list.map(r => ({...r, id: `r:${memberId}:${r.id}`, remoteId: r.id, owner: memberId,
+      name: `${r.name}_${who.name}`.slice(0, 24), ownerName: who.name}));
+  });
+}
+const shareable = s => ({id: s.id, name: s.name, letter: s.letter, color: s.color, model: s.model, paid: s.paid,
+  unavailable: s.unavailable || (off.has(s.id) ? 'turned off by its owner' : null)});
+function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: localSeats().map(shareable)}); }
+
+function remoteAsk(s, payload) {
+  return new Promise(resolve => {
+    const req = Math.random().toString(36).slice(2);
+    const done = res => { clearTimeout(timer); delete room.pending[req]; resolve(res); };
+    const timer = setTimeout(() => done({error: `${s.ownerName} didn't answer in time`}), 200000);
+    room.pending[req] = done;
+    roomSend({type: 'ask', to: s.owner, req, seat: s.remoteId, payload});
+  });
+}
+
+// Guests answer for their own models, with their own keys.
+async function answerAsk(m) {
+  const s = localSeats().find(x => x.id === m.seat);
+  let res;
+  if (!s || s.unavailable || off.has(s.id)) res = {error: 'that model is not available right now'};
+  else {
+    const p = m.payload || {};
+    const api = s.provider ? {name: p.name, provider: s.provider, model: s.model, base: s.base || null} : null;
+    try {
+      res = {text: await invoke('say', {seat: s.id, topic: String(p.topic || ''), brief: String(p.brief || ''),
+        history: Array.isArray(p.history) ? p.history.slice(-30) : [], others: Array.isArray(p.others) ? p.others : [],
+        work: p.work && typeof p.work.task === 'string' ? {role: String(p.work.role || 'worker'), task: p.work.task} : null,
+        api, asName: String(p.name || '')})};
+    } catch (e) { res = {error: String(e)}; }
+  }
+  roomSend({type: 'answer', to: m.from, req: m.req, ...res});
+}
+
+function hostSync() {
+  clearTimeout(room.syncTimer);
+  room.syncTimer = setTimeout(() => roomSend({type: 'sync', topic, brief, mode, running, busy: [...busy], serving,
+    log: log.slice(-80), seats: seats.map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
+}
+
+function onRoomMessage(m) {
+  if (m.type === 'welcome') { room.myId = m.id; roomSendSeats(); }
+  else if (m.type === 'members') {
+    room.members = m.list;
+    for (const id of Object.keys(room.remote)) if (!m.list.some(x => x.id === id)) delete room.remote[id];
+    mergeSeats(); render(); renderRoom();
+  }
+  else if (m.type === 'error') { rnote(m.text, true); }
+  else if (m.type === 'closed') { leaveRoom(m.text); }
+  else if (room.role === 'host') {
+    if (m.type === 'seats' && Array.isArray(m.seats)) { room.remote[m.from] = m.seats.slice(0, 12); mergeSeats(); render(); }
+    else if (m.type === 'answer' && room.pending[m.req]) room.pending[m.req](m.error ? {error: String(m.error)} : {text: String(m.text || '')});
+    else if (m.type === 'chat' && typeof m.text === 'string') {
+      const who = room.members.find(x => x.id === m.from)?.name || 'guest';
+      handleInput(m.text.slice(0, 2000), who);
+    }
+  } else if (room.role === 'guest') {
+    if (m.type === 'ask') answerAsk(m);
+    else if (m.type === 'sync') {
+      topic = m.topic || ''; brief = m.brief || ''; mode = m.mode || mode; running = !!m.running;
+      log = Array.isArray(m.log) ? m.log : []; busy.clear(); (m.busy || []).forEach(id => busy.add(id));
+      serving = m.serving || {}; room.hostSeats = m.seats || []; seats = room.hostSeats;
+      used = {}; seats.forEach(s => { used[s.id] = s.cap - s.left; });
+      render();
+    }
+  }
+}
+
+function openRoom(role, code) {
+  const name = $('#roomName').value.replace(/[^\w]/g, '').slice(0, 16);
+  if (!name) return rnote('Type your name first.', true);
+  localStorage.rtName = name;
+  localStorage.rtRelay = $('#roomRelay').value.trim() || DEFAULT_RELAY;
+  if (role === 'host') code = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
+  code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 6) return rnote('Codes are 6 letters and numbers.', true);
+  rnote('Connecting…');
+  let ws;
+  try { ws = new WebSocket(`${relayUrl()}/room/${code}?name=${encodeURIComponent(name)}${role === 'host' ? '&host=1' : ''}`); }
+  catch (e) { return rnote('Could not reach the room server.', true); }
+  Object.assign(room, {role, ws, code, myId: null, members: [], remote: {}, pending: {}});
+  ws.onopen = () => rnote(role === 'host' ? 'Room open. Share the code.' : 'Joined.');
+  ws.onmessage = e => { try { onRoomMessage(JSON.parse(e.data)); } catch {} };
+  ws.onclose = () => { if (room.ws === ws) leaveRoom(room.myId ? 'Disconnected from the room.' : null); };
+  if (role === 'guest') { running = false; log = []; }
+  renderRoom(); render();
+}
+
+function leaveRoom(why) {
+  const ws = room.ws, wasGuest = room.role === 'guest';
+  Object.values(room.pending).forEach(done => done({error: 'left the room'}));
+  Object.assign(room, {role: null, ws: null, code: '', myId: null, members: [], remote: {}, pending: {}});
+  try { ws && ws.close(); } catch {}
+  if (wasGuest) { log = []; topic = ''; busy.clear(); running = false; }
+  mergeSeats(); render(); renderRoom();
+  if (why) rnote(why, true);
+}
+
+function renderRoom() {
+  $('#roomIdle').hidden = !!room.role;
+  $('#roomLive').hidden = !room.role;
+  $('#roomShowCode').textContent = room.code;
+  $('#roomRole').textContent = room.role === 'host' ? `You're hosting · ${room.members.length}/5 people` : `In ${room.members.find(m => m.host)?.name || 'a'}'s room · ${room.members.length}/5 people`;
+  $('#roomPeople').innerHTML = room.members.map(m => `<div class="person"><b>${esc(m.name)}</b>
+    <span class="tag">${m.host ? 'host' : ''}${m.id === room.myId ? ' you' : ''}</span></div>`).join('');
+  $('#roomBtn').innerHTML = room.role ? `Room <span class="room-badge">${esc(room.code)}</span> · ${room.members.length}/5` : 'Room';
+}
+
+function roomAfterRender() {
+  if (room.role === 'host') hostSync();
+  const guest = room.role === 'guest';
+  document.querySelectorAll('.seg button').forEach(b => { b.disabled = guest; b.style.opacity = guest ? .5 : ''; });
+  ['#teamBtn', '#briefBtn', '#clear', '#stop'].forEach(q => { $(q).disabled = guest; $(q).style.opacity = guest ? .5 : ''; });
+  if (guest) {
+    $('#send').textContent = 'Send'; $('#send').disabled = false;
+    $('#input').placeholder = 'Say something to the room…';
+    $('#hint').textContent = 'The host runs this table. Your models answer from your PC.';
+    document.querySelectorAll('.seat').forEach(el => { el.onclick = null; el.style.cursor = 'default'; });
+  }
+}
+
+function roomInit() {
+  $('#roomName').value = localStorage.rtName || '';
+  $('#roomRelay').value = localStorage.rtRelay || DEFAULT_RELAY;
+  $('#roomBtn').onclick = () => { renderRoom(); $('#roomDlg').showModal(); };
+  $('#roomDone').onclick = () => $('#roomDlg').close();
+  $('#roomHost').onclick = () => openRoom('host');
+  $('#roomJoin').onclick = () => openRoom('guest', $('#roomCode').value);
+  $('#roomLeave').onclick = () => { leaveRoom(null); rnote('You left the room.'); };
+  $('#roomCopy').onclick = () => navigator.clipboard.writeText(room.code).then(() => rnote('Code copied.'));
+}
+
+roomInit();
 reload();
 </script>
 </body>
