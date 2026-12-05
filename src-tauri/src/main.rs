@@ -172,6 +172,24 @@ fn confined(folder: &str, rel: &str) -> Result<PathBuf, String> {
     if rel.as_os_str().is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return Err(outside());
     }
+    // Windows quietly drops trailing dots and spaces, follows "name:stream" and expands short names like
+    // SECRET~1, so any of those could reach a file the checks below think is something else.
+    for c in rel.components() {
+        let part = c.as_os_str().to_string_lossy();
+        if part == "." {
+            continue;
+        }
+        let tilde_digit = part.split('~').skip(1).any(|t| t.starts_with(|ch: char| ch.is_ascii_digit()));
+        if part.starts_with([' ', '.']) || part.ends_with([' ', '.']) || part.contains(':') || tilde_digit {
+            return Err(format!("{} isn't an allowed file name", rel.display()));
+        }
+    }
+    // Checked on the path as it will be used, after trimming.
+    let parts: Vec<String> = rel.components().filter(|c| matches!(c, Component::Normal(_)))
+        .map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+    if is_secret(&parts.join("/")) {
+        return Err(format!("{} looks private (hidden or a key file), so it isn't shared or changed", rel.display()));
+    }
     // Refuse any symlink or junction along the way, even a dangling one: writing through it could
     // land outside the folder.
     let mut cur = root.clone();
@@ -240,11 +258,12 @@ fn is_secret(rel: &str) -> bool {
 
 #[tauri::command]
 fn read_file(folder: String, path: String) -> Result<String, String> {
-    if is_secret(&path) {
-        return Err(format!("{path} looks private (hidden or a key file), so it isn't shared"));
-    }
     let full = confined(&folder, &path)?;
-    let bytes = std::fs::read(&full).map_err(|_| format!("can't read {path}"))?;
+    // "Doesn't exist" is told apart from other failures, so a proposed edit isn't shown as a new file by mistake.
+    let bytes = std::fs::read(&full).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{path} doesn't exist"),
+        _ => format!("can't read {path}"),
+    })?;
     if bytes.len() > 200_000 {
         return Err(format!("{path} is too big to share (over 200 KB)"));
     }
@@ -1059,6 +1078,16 @@ mod tests {
         assert!(confined(&root, "C:/Windows/win.ini").is_err());
         assert!(confined(&root, "/etc/passwd").is_err());
         assert!(confined(&root, "").is_err());
+        // Names Windows would quietly change or follow somewhere else.
+        for bad in [" .env", ".env ", "config/.env", "src/main.rs.", "src /main.rs", "src/main.rs ./x", "notes.txt:hidden",
+                    "SECRET~1.TXT", "src/..hidden", "./.git/config", "certs/server.pem", "aws_credentials.json"] {
+            assert!(confined(&root, bad).is_err(), "{bad:?}");
+            assert!(write_file(root.clone(), bad.into(), "x".into()).is_err(), "{bad:?}");
+            assert!(read_file(root.clone(), bad.into()).is_err(), "{bad:?}");
+        }
+        assert!(confined(&root, " src/main.rs ").is_ok());  // whitespace around the whole path is just trimmed
+        assert!(confined(&root, "./src/x~y.txt").is_ok());
+        assert!(read_file(root.clone(), "src/missing.txt".into()).unwrap_err().contains("doesn't exist"));
         write_file(root.clone(), "src/a.txt".into(), "hi".into()).unwrap();
         assert_eq!(read_file(root.clone(), "src/a.txt".into()).unwrap(), "hi");
         assert_eq!(list_files(root.clone()).unwrap(), vec!["src/a.txt".to_string()]);

@@ -632,7 +632,11 @@ async function act(a, verb) {
   if (verb === 'diff') {
     if (a.diff) { a.diff = null; return render(); }
     let old = '';
-    try { old = await invoke('read_file', {folder, path: a.path}); } catch { old = ''; }
+    a.warn = '';
+    try { old = await invoke('read_file', {folder, path: a.path}); }
+    catch (e) {
+      if (!/doesn't exist/.test(String(e))) a.warn = `The existing file can't be shown (${String(e)}). Approving will overwrite it.`;
+    }
     a.diff = lineDiff(old, a.content);
     return render();
   }
@@ -668,6 +672,7 @@ function richText(m) {
       out += `<div class="action"><div class="what">${a.kind === 'edit' ? 'Edit' : 'Run'} <code>${reveal(a.kind === 'edit' ? a.path : a.cmd)}</code>${st}</div>
         ${a.state === 'pending' ? `<div class="btns">${a.kind === 'edit' ? `<button class="small-btn" data-act="diff" data-k="${key}">${a.diff ? 'Hide diff' : 'Show diff'}</button>` : ''}
           ${a.kind === 'run' || a.diff ? `<button class="go" data-act="approve" data-k="${key}">Approve</button>` : ''}<button class="small-btn" data-act="reject" data-k="${key}">Reject</button></div>` : ''}
+        ${a.diff && a.warn ? `<div class="note bad">${esc(a.warn)}</div>` : ''}
         ${a.diff ? `<div class="diff">${a.diff.map(([t, l]) => `<div class="${t}">${t === 'add' ? '+' : t === 'del' ? '-' : ' '} ${esc(l)}</div>`).join('')}</div>` : ''}</div>`;
     } else if (kind === 'read') {
       out += `<div class="action"><div class="what">Read <code>${esc((f[2] + f[3]).trim())}</code></div></div>`;
