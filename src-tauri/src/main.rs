@@ -1037,6 +1037,7 @@ fn main() {
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             seats, say, save, providers, set_key, list_models, detect, list_files, read_file, write_file, run_command,
             stop_stream, session_save, sessions, session_load

@@ -237,6 +237,18 @@
   .sess .hit { font-size: 12.5px; color: var(--dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sess mark { background: #5a4430; color: var(--text); border-radius: 3px; padding: 0 2px; }
   #sessRows { margin-top: 10px; max-height: 52vh; overflow: auto; }
+  .no-seats { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; pointer-events: none; }
+  .no-seats > div { pointer-events: auto; max-width: 340px; }
+  .no-seats b { display: block; font-family: Newsreader, serif; font-size: 24px; font-weight: 500; margin-bottom: 6px; }
+  .no-seats p { color: var(--dim); margin-bottom: 16px; }
+  .no-seats .row { justify-content: center; flex-wrap: wrap; }
+  .guide { border-top: 1px solid var(--line); padding: 12px 0; }
+  .guide:first-of-type { border-top: 0; }
+  .guide h3 { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .guide ol { margin: 8px 0 8px 20px; padding: 0; color: #ddd5ca; font-size: 13px; line-height: 1.6; }
+  .guide code { font: 12px "IBM Plex Mono", monospace; background: #0d0c0b; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; color: var(--accent); }
+  .guide .note { margin-top: 0; }
+  .guide-tabs { display: flex; gap: 6px; margin: 4px 0 8px; }
   @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
 </style>
 </head>
@@ -271,6 +283,12 @@
         <div class="turn" id="floor"></div>
       </div></div>
     </div>
+    <div class="no-seats" id="noSeats" hidden><div>
+      <b>No seats yet</b>
+      <p>Bring your first AI model to the table. Parley can look for the ones already on this PC, or you can add one with an API key.</p>
+      <div class="row"><button class="go" id="emptyScan">Scan this PC</button><button class="small-btn" id="emptyKeys">Add a model</button>
+        <button class="small-btn" id="emptyGuides">Setup guides</button></div>
+    </div></div>
     <div class="stage-foot"><span id="hint"></span><span id="setup"></span></div>
   </section>
 
@@ -330,9 +348,17 @@
   <div class="dlg-row"><button class="go" id="teamDone">Done</button></div>
 </dialog>
 
+<dialog id="guidesDlg" class="wide">
+  <h2>Setup guides</h2>
+  <p>How to bring the most popular models to Parley. Free tiers are marked. After setting one up, use <b>Keys → Scan this PC</b> or <b>Keys → Add a seat</b>.</p>
+  <div class="guide-tabs seg" id="guideTabs"><button data-g="free" class="on">Free to start</button><button data-g="apps">Apps you sign into</button><button data-g="paid">Paid APIs</button><button data-g="local">On your PC</button></div>
+  <div id="guideList"></div>
+  <div class="dlg-row"><button class="go" id="guidesDone">Done</button></div>
+</dialog>
+
 <dialog id="scanDlg">
   <h2>Found on this PC</h2>
-  <p>Parley found these AI tools and keys. Tick the ones you want at the table; you can change this any time under Keys.</p>
+  <p>Parley found these AI tools and keys on this PC. Tick the ones you want at the table. Nothing is added unless you tick it, and you can change this any time under Keys.</p>
   <label class="sec" for="scanName" style="display:block;margin-top:4px">Your name (your models go by @model.yourname)</label>
   <input class="field" id="scanName" maxlength="12" placeholder="e.g. sam" style="margin-bottom:8px">
   <div id="foundRows"></div>
@@ -370,7 +396,7 @@
   <h2>Keys &amp; models</h2>
   <p>Paste a key for any provider you use. Keys are saved in Windows Credential Manager on this PC and only ever go to their own provider.
      An environment variable with the name shown also works.</p>
-  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="small-btn" id="rescan">Scan this PC for AI tools</button></div>
+  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="small-btn" id="rescan">Scan this PC for AI tools</button><button class="small-btn" id="keysGuides">Setup guides</button></div>
   <div class="sec">API keys</div>
   <div id="keyRows"></div>
   <div class="sec">Add a seat</div>
@@ -951,6 +977,9 @@ function render() {
   }
   $('#lines').innerHTML = lines;
 
+  const empty = !seats.length && room.role !== 'guest';
+  $('#noSeats').hidden = !empty;
+  document.querySelector('.wood').style.visibility = empty ? 'hidden' : '';
   $('#topic').textContent = topic || 'No topic yet';
   $('#topic').classList.toggle('empty', !topic);
   $('#floor').textContent = busy.size ? `${[...busy].map(id => seatOf(id).name).join(' and ')} ${busy.size > 1 ? 'have' : 'has'} the floor` : running ? '' : 'Waiting on you';
@@ -1238,9 +1267,13 @@ $('#sessNew').onclick = newSession;
 $('#sessQuery').oninput = () => { clearTimeout(sessSearchTimer); sessSearchTimer = setTimeout(listSessions, 200); };
 $('#sessRows').onclick = e => { const b = e.target.closest('[data-sid]'); if (b && b.dataset.sid !== session.id) resumeSession(b.dataset.sid); else if (b) $('#sessDlg').close(); };
 
+// Built-in seats (Claude Code, Codex, OpenCode, Gemini, Groq, OpenRouter, Ollama) only sit at the
+// table once you turn them on: a first start has no seats at all.
+let enabled = new Set(JSON.parse(localStorage.rtEnabled || '[]'));
+const saveEnabled = () => { localStorage.rtEnabled = JSON.stringify([...enabled]); };
 function localSeats() {
   const has = id => providers.find(p => p.id === id)?.has_key;
-  return builtins.concat(mySeats.map((m, i) => ({
+  return builtins.filter(b => enabled.has(b.id)).concat(mySeats.map((m, i) => ({
     id: m.id, name: m.name, letter: m.name[0].toUpperCase(), color: PALETTE[i % PALETTE.length],
     model: m.model, paid: m.paid, provider: m.provider, base: m.base,
     unavailable: has(m.provider) ? null : 'no key (add one in Keys)',
@@ -1252,6 +1285,10 @@ function mergeSeats() {
 }
 async function reload() {
   [builtins, providers] = await Promise.all([invoke('seats'), invoke('providers')]);
+  // Upgrading from 0.2.0 or earlier: keep the seats that were in use.
+  if (localStorage.rtEnabled === undefined && localStorage.rtSeen !== undefined) {
+    enabled = new Set(builtins.filter(b => !b.unavailable && !off.has(b.id)).map(b => b.id)); saveEnabled();
+  }
   mergeSeats(); render();
 }
 
@@ -1541,7 +1578,7 @@ function openScan(list) {
   $('#scanNote').textContent = list.length ? '' : 'No AI tools or keys found on this PC. Add keys under Keys.';
   $('#foundRows').innerHTML = list.map(f => {
     const added = f.kind === 'provider' && mySeats.some(m => m.provider === f.id);
-    const on = f.kind === 'seat' ? !off.has(f.id) || !seen.has(f.id) : !added;
+    const on = f.kind === 'seat' ? enabled.has(f.id) && !off.has(f.id) : false;
     return `<label class="found"><input type="checkbox" data-id="${esc(f.id)}" data-kind="${esc(f.kind)}"${on ? ' checked' : ''}${added ? ' disabled' : ''}>
       <b>${esc(f.name)}</b><span>${added ? 'already at the table' : esc(f.how)}</span></label>`;
   }).join('');
@@ -1562,7 +1599,7 @@ $('#scanConnect').onclick = async () => {
   for (const b of boxes) {
     const id = b.dataset.id;
     seen.add(id);
-    if (b.dataset.kind === 'seat') { b.checked ? off.delete(id) : off.add(id); continue; }
+    if (b.dataset.kind === 'seat') { if (b.checked) { enabled.add(id); off.delete(id); } else enabled.delete(id); continue; }
     if (!b.checked || b.disabled) continue;
     // a provider with a key but no seat yet: add one on its cheapest chat model
     try {
@@ -1577,10 +1614,71 @@ $('#scanConnect').onclick = async () => {
   localStorage.rtSeen = JSON.stringify([...seen]);
   localStorage.rtOff = JSON.stringify([...off]);
   localStorage.rtSeats = JSON.stringify(mySeats);
+  saveEnabled();
   $('#scanDlg').close();
   await reload();
 };
 $('#rescan').onclick = () => { $('#keysDlg').close(); scan(true); };
+
+// ---- Setup guides for the most popular models
+const GUIDES = [
+  {g: 'free', name: 'Google Gemini', tag: 'free tier', url: 'https://aistudio.google.com/apikey', steps: [
+    'Open Google AI Studio and sign in with a Google account.', 'Click <b>Create API key</b> and copy it.',
+    'In Parley open <b>Keys</b>, paste it next to Google Gemini and press Save.', 'Add a seat: provider Google Gemini, press Load models, pick a <code>flash-lite</code> or <code>flash</code> model.']},
+  {g: 'free', name: 'Groq', tag: 'free tier', url: 'https://console.groq.com/keys', steps: [
+    'Sign in to the Groq console.', 'Click <b>Create API Key</b> and copy it.', 'Paste it next to Groq in <b>Keys</b> and press Save.',
+    'Add a seat on a fast model such as <code>openai/gpt-oss-20b</code> or a Llama model.']},
+  {g: 'free', name: 'OpenRouter', tag: 'free models', url: 'https://openrouter.ai/keys', steps: [
+    'Sign in to OpenRouter and create a key.', 'Paste it next to OpenRouter in <b>Keys</b>.',
+    'Add a seat with model <code>openrouter/free</code> (it picks a free model for you), or any model ending in <code>:free</code>.']},
+  {g: 'free', name: 'Cerebras', tag: 'free tier', url: 'https://cloud.cerebras.ai', steps: [
+    'Sign in to Cerebras Cloud and create an API key.', 'Paste it next to Cerebras in <b>Keys</b>, then add a seat from the model list.']},
+  {g: 'apps', name: 'Claude Code', tag: 'Claude plan', url: 'https://docs.anthropic.com/en/docs/claude-code/setup', steps: [
+    'Install it: in PowerShell run <code>irm https://claude.ai/install.ps1 | iex</code> (or <code>npm install -g @anthropic-ai/claude-code</code>).',
+    'Run <code>claude</code> once in a terminal and sign in with your Claude account.', 'In Parley: <b>Keys → Scan this PC</b>, tick Claude Code, Connect. It uses your plan, so there is no key to paste.']},
+  {g: 'apps', name: 'Codex', tag: 'ChatGPT plan', url: 'https://github.com/openai/codex', steps: [
+    'Install it: <code>npm install -g @openai/codex</code> (needs Node.js).', 'Run <code>codex</code> once and sign in with your ChatGPT account.',
+    'In Parley: <b>Keys → Scan this PC</b>, tick Codex, Connect.']},
+  {g: 'apps', name: 'OpenCode', tag: 'free models', url: 'https://opencode.ai', steps: [
+    'Install it: <code>npm install -g opencode-ai</code> (needs Node.js).', 'Run <code>opencode</code> once and sign in when it asks.',
+    'In Parley: <b>Keys → Scan this PC</b>, tick OpenCode, Connect. Parley uses its free DeepSeek model.']},
+  {g: 'paid', name: 'OpenAI (GPT)', tag: 'paid', url: 'https://platform.openai.com/api-keys', steps: [
+    'Sign in to the OpenAI platform and add a payment method under Billing.', 'Create a secret key and copy it.',
+    'Paste it next to OpenAI in <b>Keys</b>, then add a seat. Pick a <code>mini</code> or <code>nano</code> model to keep costs low.']},
+  {g: 'paid', name: 'Anthropic (Claude API)', tag: 'paid', url: 'https://console.anthropic.com/settings/keys', steps: [
+    'Sign in to the Anthropic Console and add credits.', 'Create an API key and copy it.',
+    'Paste it next to Anthropic in <b>Keys</b>, then add a seat. A <code>haiku</code> model is the cheapest.']},
+  {g: 'paid', name: 'DeepSeek', tag: 'paid, cheap', url: 'https://platform.deepseek.com/api_keys', steps: [
+    'Sign in to the DeepSeek platform, top up a small balance, and create a key.', 'Paste it next to DeepSeek in <b>Keys</b>, then add a seat on <code>deepseek-chat</code>.']},
+  {g: 'paid', name: 'Mistral', tag: 'paid', url: 'https://console.mistral.ai/api-keys', steps: [
+    'Sign in to the Mistral console, choose a plan, and create a key.', 'Paste it next to Mistral in <b>Keys</b>, then add a seat. <code>mistral-small</code> is a good cheap pick.']},
+  {g: 'paid', name: 'xAI (Grok)', tag: 'paid', url: 'https://console.x.ai', steps: [
+    'Sign in to the xAI console, add credits, and create an API key.', 'Paste it next to xAI in <b>Keys</b>, then add a seat from the model list.']},
+  {g: 'local', name: 'Ollama', tag: 'free, on your PC', url: 'https://ollama.com/download', steps: [
+    'Download and install Ollama.', 'In a terminal run <code>ollama pull llama3.2</code> to download a small model.',
+    'Make sure Ollama is running, then <b>Keys → Scan this PC</b>, tick Ollama, Connect.',
+    'To choose the model, set the environment variable <code>PARLEY_OLLAMA_MODEL</code> (for example <code>llama3.2</code>). It uses your GPU, so it may be slow while gaming.']},
+];
+let guideGroup = 'free';
+function renderGuides() {
+  document.querySelectorAll('#guideTabs button').forEach(b => b.classList.toggle('on', b.dataset.g === guideGroup));
+  $('#guideList').innerHTML = GUIDES.filter(x => x.g === guideGroup).map((x, i) => `<div class="guide">
+    <h3>${esc(x.name)} <span class="tier${x.tag.startsWith('paid') ? ' paid' : ''}">${esc(x.tag)}</span></h3>
+    <ol>${x.steps.map(t => `<li>${t}</li>`).join('')}</ol>
+    <button class="small-btn" data-url="${esc(x.url)}">Open ${esc(new URL(x.url).hostname)}</button></div>`).join('');
+}
+const openGuides = () => { renderGuides(); $('#guidesDlg').showModal(); };
+$('#guideTabs').onclick = e => { const b = e.target.closest('[data-g]'); if (b) { guideGroup = b.dataset.g; renderGuides(); } };
+$('#guideList').onclick = e => {
+  const b = e.target.closest('[data-url]'); if (!b) return;
+  const url = b.dataset.url;
+  if (GUIDES.some(x => x.url === url)) invoke('plugin:opener|open_url', {url}).catch(() => navigator.clipboard.writeText(url));
+};
+$('#guidesDone').onclick = () => $('#guidesDlg').close();
+$('#keysGuides').onclick = () => { $('#keysDlg').close(); openGuides(); };
+$('#emptyGuides').onclick = openGuides;
+$('#emptyScan').onclick = () => scan(true);
+$('#emptyKeys').onclick = () => $('#keysBtn').click();
 
 roomInit();
 reload().then(() => scan(false));

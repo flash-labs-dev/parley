@@ -27,7 +27,9 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 
 ## First launch
 
-Parley scans your PC for AI tools it can use: the Claude Code, Codex and OpenCode command-line tools, Ollama, and any API keys you already have set. It then asks which ones to bring to the table. A provider found by key gets a seat on its cheapest chat model. If you install something new later, Parley asks about it next time it opens. You can scan again any time under **Keys**.
+Parley starts with an empty table. It scans your PC for AI tools it can use (the Claude Code, Codex and OpenCode command-line tools, Ollama, and any API keys you already have set) and asks which ones to bring in. Nothing is added unless you tick it. You can scan again, or add a model by key, any time under **Keys**.
+
+New to all this? **[Setup guides for the most popular models](docs/SETUP.md)** are in this repo, and in the app under **Keys → Setup guides**.
 
 ## Seats
 
