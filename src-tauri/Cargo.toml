@@ -2,7 +2,7 @@
 name = "parley"
 description = "Several AI models in one room: chat, group threads, and a director-manager-worker delegation chain."
 license = "MIT"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 
 [build-dependencies]

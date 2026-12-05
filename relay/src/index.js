@@ -41,9 +41,10 @@ export class Room {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
       if (!msg || typeof msg !== 'object') return;
-      // The host may send table state and requests; guests may send chat, their seats and answers.
+      // The host may send table state and requests; guests may send chat, their seats, answers
+      // and button presses (the host's app decides what to apply).
       // Server-only types (welcome, members, error, closed) can never come from a client.
-      const allowed = me.host ? ['sync', 'ask'] : ['chat', 'seats', 'answer'];
+      const allowed = me.host ? ['sync', 'ask'] : ['chat', 'seats', 'answer', 'control'];
       if (!allowed.includes(msg.type)) return;
       if (msg.to !== undefined && typeof msg.to !== 'string') return;
       msg.from = me.id; // senders can't pretend to be someone else

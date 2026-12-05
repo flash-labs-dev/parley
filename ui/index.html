@@ -305,6 +305,7 @@
           <button class="ghost" id="attachBtn" title="Attach files or images (or drop them here, or paste)">Attach</button>
           <button class="ghost" id="save">Save</button>
           <button class="ghost" id="clear">Clear</button>
+          <button class="ghost" id="wrap" title="End the round and have the director sum it up">Wrap up</button>
           <button class="ghost" id="stop">Stop</button>
           <button class="go" id="send">Send</button>
         </div>
@@ -745,6 +746,31 @@ async function runAuto() {
   running = false; render();
 }
 
+// ---- Wrap up: end an Auto round and have the director write one final recap
+let wrapping = false;
+async function wrapUp(who = me()) {
+  if (wrapping) return;
+  const talk = log.filter(m => m.id && m.id !== 'div' && m.id !== 'sys' && !m.error);
+  if (!talk.length) return;
+  wrapping = true;
+  running = false;
+  Object.keys(liveOf).filter(k => k.startsWith('team:')).forEach(stopKey);
+  // wait for any reply already on its way, so the recap covers it
+  for (let i = 0; i < 300 && busy.size; i++) await new Promise(r => setTimeout(r, 100));
+  log = log.filter(m => !(m.stopped && m.text === '(stopped before it said anything)'));  // replies cut off before a word
+  const d = team().director;
+  if (!d) { wrapping = false; return render(); }
+  log.push({id: 'div', text: `${who === me() ? 'Wrapping up' : who + ' wrapped up'} · ${clock()}`});
+  // The recap doesn't count against the director's turn limit.
+  used[d.id] = Math.max(0, (used[d.id] || 0) - 1);
+  await ask(d.id, {role: 'director', task:
+    `The discussion is over. Write the final recap for the human${topic ? ` on the topic "${topic}"` : ''}: ` +
+    `the main points each participant made (by handle), where they agreed and disagreed, and a clear conclusion or recommendation. ` +
+    `Plain text, short paragraphs, under 220 words.`}, 'recap');
+  wrapping = false;
+  render();
+}
+
 // ---- Delegation chain: one director, managers, and ONE shared pool of workers ----
 // A worker serves one manager at a time. A manager grabs whichever worker is free, or
 // does a small job itself instead of waiting.
@@ -1036,6 +1062,7 @@ function render() {
   $('#send').disabled = dmSeat ? dmBusy.has(channel) : !act.length || (mode !== 'auto' && running);
   if (dmSeat) $('#input').placeholder = `Message @${dmSeat.name}…`;
   $('#stop').hidden = dmSeat ? !dmBusy.has(channel) : !running && !busy.size;
+  $('#wrap').hidden = !!dmSeat || mode !== 'auto' || wrapping || !log.some(m => m.id && m.id !== 'div' && m.id !== 'sys');
   const tot = Object.values(usage).reduce((a, t) => ({in: a.in + t.in, out: a.out + t.out, cost: a.cost + t.cost, priced: a.priced || t.priced}), {in: 0, out: 0, cost: 0, priced: false});
   $('#usage').textContent = tot.in + tot.out ? usageText(tot) : '';
   $('#usage').title = tot.in + tot.out ? `This session: ${tot.in} tokens in, ${tot.out} out${tot.priced ? '. Cost counts only seats with a known price.' : ''}` : '';
@@ -1054,7 +1081,7 @@ function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
     <span class="mini">${esc(s.letter)}</span><b>${handleHtml(s)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
-    <span class="perm">${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
+    <span class="perm">${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder && room.role !== 'guest' ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
     <select data-id="${esc(s.id)}">${['director', 'manager', 'worker'].map(r =>
       `<option value="${esc(r)}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
   </div>`).join('');
@@ -1067,14 +1094,19 @@ $('#teamRows').onchange = e => {
     return;
   }
   const id = e.target.dataset.id, r = e.target.value;
+  if (asGuest()) return guestControl('role', {seat: id, value: r});
   if (r === 'director') seats.forEach(s => { if (roleOf(s.id) === 'director') roles[s.id] = 'manager'; });  // only one director
   roles[id] = r;
   localStorage.rtRoles2 = JSON.stringify(roles);
   renderTeam(); render();
 };
 
+// In a room, a guest's controls are sent to the host, who runs the table.
+const guestControl = (action, extra = {}) => { roomSend({type: 'control', action, ...extra}); return true; };
+const asGuest = () => room.role === 'guest';
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   if (b.dataset.mode === mode) return;
+  if (asGuest()) return guestControl('mode', {value: b.dataset.mode});
   running = false; mode = b.dataset.mode;
   if (mode === 'direct' && !target) target = active()[0]?.id;
   render();
@@ -1106,6 +1138,7 @@ $('#briefBtn').onclick = () => { $('#briefText').value = brief; $('#briefDlg').s
 $('#briefCancel').onclick = () => $('#briefDlg').close();
 $('#briefClear').onclick = () => { $('#briefText').value = ''; };
 $('#briefSave').onclick = () => {
+  if (asGuest()) { guestControl('brief', {text: $('#briefText').value.trim().slice(0, 4000)}); $('#briefDlg').close(); return; }
   brief = $('#briefText').value.trim(); localStorage.rtBrief = brief;
   $('#briefDlg').close(); render();
 };
@@ -1113,11 +1146,13 @@ $('#teamBtn').onclick = () => { renderTeam(); $('#teamDlg').showModal(); };
 $('#teamDone').onclick = () => $('#teamDlg').close();
 $('#stop').onclick = () => {
   if (channel !== 'team') return stopKey('dm:' + channel);
+  if (asGuest()) return guestControl('stop');
   running = false;
   Object.keys(liveOf).filter(k => k.startsWith('team:')).forEach(stopKey);
   render();
 };
-$('#clear').onclick = () => { if (busy.size) return; running = false; log = []; topic = ''; newRound(); render(); };
+$('#wrap').onclick = () => { if (asGuest()) return guestControl('wrap'); wrapUp(); };
+$('#clear').onclick = () => { if (asGuest()) return guestControl('clear'); if (busy.size) return; running = false; log = []; topic = ''; newRound(); render(); };
 $('#input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
 $('#chips').onclick = e => {
   const c = e.target.closest('.chip'); if (!c) return;
@@ -1465,6 +1500,20 @@ function onRoomMessage(m) {
       if (room.pending[m.req].owner !== m.from) return;
       room.pending[m.req](m.error ? {error: str(m.error, 300)} : {text: str(m.text, 8000)});
     }
+    else if (m.type === 'control') {
+      const who = guest.name, say = t => { log.push({id: 'div', text: `${who} ${t}`}); };
+      if (m.action === 'stop' && (running || busy.size)) { running = false; Object.keys(liveOf).filter(k => k.startsWith('team:')).forEach(stopKey); say('stopped the round'); }
+      else if (m.action === 'wrap' && mode === 'auto') { wrapUp(who); }
+      else if (m.action === 'clear' && !busy.size) { running = false; log = []; topic = ''; newRound(); say('cleared the chat'); }
+      else if (m.action === 'mode' && ['auto', 'group', 'chain'].includes(m.value) && m.value !== mode) { running = false; mode = m.value; say(`switched to ${m.value}`); }
+      else if (m.action === 'brief' && typeof m.text === 'string') { brief = m.text.slice(0, 4000); localStorage.rtBrief = brief; say('updated the project brief'); }
+      else if (m.action === 'role' && ['director', 'manager', 'worker'].includes(m.value) && seats.some(x => x.id === m.seat)) {
+        if (m.value === 'director') seats.forEach(x => { if (roleOf(x.id) === 'director') roles[x.id] = 'manager'; });
+        roles[m.seat] = m.value; localStorage.rtRoles2 = JSON.stringify(roles);
+        say(`made ${seatOf(m.seat).name} ${m.value}`);
+      }
+      render();
+    }
     else if (m.type === 'chat' && typeof m.text === 'string') {
       handleInput(m.text.slice(0, 2000), guest.name);
     }
@@ -1536,12 +1585,11 @@ function renderRoom() {
 function roomAfterRender() {
   if (room.role === 'host') hostSync();
   const guest = room.role === 'guest';
-  document.querySelectorAll('.seg button').forEach(b => { b.disabled = guest; b.style.opacity = guest ? .5 : ''; });
-  ['#teamBtn', '#briefBtn', '#clear', '#stop'].forEach(q => { $(q).disabled = guest; $(q).style.opacity = guest ? .5 : ''; });
+  // guests use the same controls; each press is sent to the host, who applies it
   if (guest) {
     $('#send').textContent = 'Send'; $('#send').disabled = false;
     $('#input').placeholder = 'Say something to the room…';
-    $('#hint').textContent = 'The host runs this table. Your models answer from your PC.';
+    $('#hint').textContent = 'Your buttons control the shared table. Your models answer from your PC.';
     document.querySelectorAll('.seat').forEach(el => { el.onclick = null; el.style.cursor = 'default'; });
   }
 }

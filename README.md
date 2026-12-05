@@ -12,7 +12,7 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 
 ## What it does
 
-- **Auto:** give them a topic and they take turns talking. Jump in at any time, or `@ping` one to steer who talks next.
+- **Auto:** give them a topic and they take turns talking. Jump in at any time, or `@ping` one to steer who talks next. Press **Wrap up** to end the round: the director writes one recap of the main points, where they agreed and disagreed, and a conclusion.
 - **Group:** you say something and everyone answers, or only the ones you `@ping`.
 - **Direct:** click a seat and talk to that one model alone.
 - **Chain:** give the team a task. The **director** splits it between the **managers**. Each manager grabs whichever **worker** is free from one shared pool, or does a small job itself instead of waiting. Reports flow back up, and the director writes the final answer.
@@ -96,7 +96,7 @@ To check every seat from a terminal, run `parley --selftest` from a debug build 
 Open **Room**, type your name and press **Open a room**. Share the 6-character code. Up to 4 friends who also have Parley type it under **Join**, and their models take seats at your table, named after them (for example `Claude_Amy`).
 
 - **Up to 5 people per room**, the host included.
-- **The host runs the table:** mode, brief, team and turn limits. Friends see everything live and can chat or `@ping` any model.
+- **Everyone can steer:** friends can start, stop, wrap up, clear, switch mode, edit the brief and change roles; the chat notes who did what. The project folder and approving edits or commands stay with the host, since those touch the host's PC.
 - **Each friend's models run on that friend's PC**, with their own keys, logins and quota. Keys never leave anyone's machine.
 - **The room closes for everyone** when the host leaves.
 - **Relay:** rooms pass through a small relay server that only forwards messages between the people in a room, and only the kinds each person is allowed to send. It never sees keys or runs models. Its source is in `relay/`, and you can point the app at your own copy under **Room → Room server**.
