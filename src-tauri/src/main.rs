@@ -170,6 +170,17 @@ fn confined(folder: &str, rel: &str) -> Result<PathBuf, String> {
     if rel.as_os_str().is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return Err(outside());
     }
+    // Refuse any symlink or junction along the way, even a dangling one: writing through it could
+    // land outside the folder.
+    let mut cur = root.clone();
+    for comp in rel.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return Err(outside()),
+            Ok(_) => {}
+            Err(_) => break, // doesn't exist yet, so nothing below it does either
+        }
+    }
     let full = root.join(rel);
     let mut probe = full.clone();
     while !probe.exists() {
@@ -786,6 +797,15 @@ mod tests {
         assert_eq!(list_files(root.clone()).unwrap(), vec!["src/a.txt".to_string()]);
         let r = tauri::async_runtime::block_on(run_command(root.clone(), "echo parley-ok".into())).unwrap();
         assert!(r.output.contains("parley-ok") && r.code == Some(0));
+        // A dangling link inside the folder that points outside must be refused.
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(env::temp_dir().join("parley-outside.txt"), dir.join("link.txt")).is_ok();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(env::temp_dir().join("parley-outside.txt"), dir.join("link.txt")).is_ok();
+        if linked {
+            assert!(confined(&root, "link.txt").is_err());
+            assert!(write_file(root.clone(), "link.txt".into(), "x".into()).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
