@@ -571,7 +571,7 @@ function render() {
     const state = s.unavailable ? s.unavailable : off.has(s.id) ? 'off' : busy.has(s.id) ? (serving[s.id] ? `working for ${serving[s.id]}` : 'thinking')
       : mode === 'direct' && target === s.id ? 'talking to you' : mode === 'chain' ? roleOf(s.id) : 'listening';
     const turnsLeft = isOff ? '' : ` · ${left(s)}/${cap(s)} left`;
-    el.innerHTML = `<div class="avatar">${s.letter}</div><div class="name">${esc(s.name)}<span class="tier${s.paid ? ' paid' : ''}">${s.paid ? 'paid' : 'free'}</span></div>
+    el.innerHTML = `<div class="avatar">${esc(s.letter)}</div><div class="name">${esc(s.name)}<span class="tier${s.paid ? ' paid' : ''}">${s.paid ? 'paid' : 'free'}</span></div>
       <div class="model mono" title="${esc(s.model)}">${esc(s.model)}</div>
       <div class="state">${esc(state)}${turnsLeft}</div>`;
     el.title = s.unavailable ? `Needs setup: ${s.unavailable}` : '';
@@ -630,10 +630,10 @@ function render() {
       if (m.id === 'div') return `<div class="divider">${esc(m.text)}</div>`;
       const s = m.id && seatOf(m.id);
       return `<div class="msg${m.id ? '' : ' you'}${m.error ? ' error' : ''}" style="--c:${s ? s.color : '#3a342e'}">
-        <div class="mini">${s ? s.letter : esc((m.who || 'Y')[0].toUpperCase())}</div>
-        <div><div class="who"><b>${esc(m.who)}</b><span>${m.role ? m.role + ' · ' : ''}${m.error ? 'error · ' : ''}${m.time}</span></div>
+        <div class="mini">${s ? esc(s.letter) : esc((m.who || 'Y')[0].toUpperCase())}</div>
+        <div><div class="who"><b>${esc(m.who)}</b><span>${m.role ? esc(m.role) + ' · ' : ''}${m.error ? 'error · ' : ''}${esc(m.time || '')}</span></div>
         <div class="body">${fmt(m.text)}</div></div></div>`;
-    }).join('') + [...busy].map(seatOf).map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${b.letter}</div>
+    }).join('') + [...busy].map(seatOf).map(b => `<div class="msg" style="--c:${b.color}"><div class="mini">${esc(b.letter)}</div>
         <div><div class="who"><b>${esc(b.name)}</b><span>${serving[b.id] ? 'working for ' + esc(serving[b.id]) : 'thinking'}</span></div>
         <div class="typing"><i></i><i></i><i></i></div></div></div>`).join('');
   }
@@ -652,7 +652,7 @@ function render() {
 
 function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
-    <span class="mini">${s.letter}</span><b>${esc(s.name)}</b>
+    <span class="mini">${esc(s.letter)}</span><b>${esc(s.name)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
     <select data-id="${s.id}">${['director', 'manager', 'worker'].map(r =>
       `<option value="${r}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
@@ -792,6 +792,25 @@ const relayUrl = () => (localStorage.rtRelay || DEFAULT_RELAY).replace(/\/+$/, '
 const roomSend = msg => { if (room.ws && room.ws.readyState === 1) room.ws.send(JSON.stringify(msg)); };
 const rnote = (t, bad) => { $('#roomNote').textContent = t; $('#roomNote').classList.toggle('bad', !!bad); };
 
+// Anything from the relay is untrusted: rebuild it from known fields with known types.
+const str = (v, n) => (typeof v === 'string' ? v : '').slice(0, n);
+const word = (v, n) => str(v, 200).replace(/[^\w]/g, '').slice(0, n);
+const color = v => /^#[0-9a-f]{6}$/i.test(v) ? v : '#8f867c';
+const num = (v, lo, hi) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : lo;
+function cleanSeat(r) {
+  const name = word(r && r.name, 24) || 'Model';
+  const letter = str(r && r.letter, 1).toUpperCase();
+  return {id: word(r && r.id, 40), name, letter: /^[A-Z0-9]$/.test(letter) ? letter : name[0].toUpperCase(),
+    color: color(r && r.color), model: str(r && r.model, 80), paid: !!(r && r.paid),
+    unavailable: r && r.unavailable ? str(r.unavailable, 80) : null};
+}
+function cleanLogEntry(e) {
+  if (!e || typeof e !== 'object') return null;
+  const id = e.id === null ? null : str(e.id, 80);
+  return {id, who: str(e.who, 40), text: str(e.text, 8000), time: str(e.time, 16), role: e.role ? str(e.role, 40) : null, error: !!e.error};
+}
+const hostId = () => room.members.find(x => x.host)?.id;
+
 function remoteSeats() {
   if (room.role !== 'host') return [];
   return Object.entries(room.remote).flatMap(([memberId, list]) => {
@@ -810,25 +829,33 @@ function remoteAsk(s, payload) {
     const req = Math.random().toString(36).slice(2);
     const done = res => { clearTimeout(timer); delete room.pending[req]; resolve(res); };
     const timer = setTimeout(() => done({error: `${s.ownerName} didn't answer in time`}), 200000);
+    done.owner = s.owner;
     room.pending[req] = done;
     roomSend({type: 'ask', to: s.owner, req, seat: s.remoteId, payload});
   });
 }
 
 // Guests answer for their own models, with their own keys.
+const answering = new Set(), answeredAt = {};
 async function answerAsk(m) {
+  if (typeof m.req !== 'string') return;
   const s = localSeats().find(x => x.id === m.seat);
   let res;
+  const recent = (answeredAt[m.seat] = (answeredAt[m.seat] || []).filter(t => Date.now() - t < 3600e3));
   if (!s || s.unavailable || off.has(s.id)) res = {error: 'that model is not available right now'};
+  else if (answering.has(s.id)) res = {error: 'that model is already answering'};
+  else if (recent.length >= 60) res = {error: 'that model hit its hourly limit for this room'};
   else {
     const p = m.payload || {};
     const api = s.provider ? {name: p.name, provider: s.provider, model: s.model, base: s.base || null} : null;
+    answering.add(s.id); recent.push(Date.now());
     try {
       res = {text: await invoke('say', {seat: s.id, topic: String(p.topic || ''), brief: String(p.brief || ''),
         history: Array.isArray(p.history) ? p.history.slice(-30) : [], others: Array.isArray(p.others) ? p.others : [],
         work: p.work && typeof p.work.task === 'string' ? {role: String(p.work.role || 'worker'), task: p.work.task} : null,
         api, asName: String(p.name || '')})};
     } catch (e) { res = {error: String(e)}; }
+    answering.delete(s.id);
   }
   roomSend({type: 'answer', to: m.from, req: m.req, ...res});
 }
@@ -840,27 +867,46 @@ function hostSync() {
 }
 
 function onRoomMessage(m) {
-  if (m.type === 'welcome') { room.myId = m.id; roomSendSeats(); }
+  if (!m || typeof m !== 'object') return;
+  if (['welcome', 'members', 'error', 'closed'].includes(m.type) && m.from) return;  // forged server message
+  if (m.type === 'welcome') { room.myId = word(m.id, 16); roomSendSeats(); }
   else if (m.type === 'members') {
-    room.members = m.list;
+    room.members = (Array.isArray(m.list) ? m.list.slice(0, 5) : []).map(x => ({id: word(x && x.id, 16), name: word(x && x.name, 16), host: !!(x && x.host)}));
     for (const id of Object.keys(room.remote)) if (!m.list.some(x => x.id === id)) delete room.remote[id];
     mergeSeats(); render(); renderRoom();
   }
-  else if (m.type === 'error') { rnote(m.text, true); }
-  else if (m.type === 'closed') { leaveRoom(m.text); }
+  else if (m.type === 'error') { rnote(str(m.text, 200), true); }
+  else if (m.type === 'closed') { leaveRoom(str(m.text, 200)); }
   else if (room.role === 'host') {
-    if (m.type === 'seats' && Array.isArray(m.seats)) { room.remote[m.from] = m.seats.slice(0, 12); mergeSeats(); render(); }
-    else if (m.type === 'answer' && room.pending[m.req]) room.pending[m.req](m.error ? {error: String(m.error)} : {text: String(m.text || '')});
+    const guest = room.members.find(x => x.id === m.from && !x.host);
+    if (!guest) return;  // only people in the room, never the host's own echo
+    if (m.type === 'seats' && Array.isArray(m.seats)) { room.remote[m.from] = m.seats.slice(0, 12).map(cleanSeat).filter(x => x.id); mergeSeats(); render(); }
+    else if (m.type === 'answer' && typeof m.req === 'string' && room.pending[m.req]) {
+      // the answer must come from the friend whose model was asked
+      if (room.pending[m.req].owner !== m.from) return;
+      room.pending[m.req](m.error ? {error: str(m.error, 300)} : {text: str(m.text, 8000)});
+    }
     else if (m.type === 'chat' && typeof m.text === 'string') {
-      const who = room.members.find(x => x.id === m.from)?.name || 'guest';
-      handleInput(m.text.slice(0, 2000), who);
+      handleInput(m.text.slice(0, 2000), guest.name);
     }
   } else if (room.role === 'guest') {
+    if (m.from !== hostId()) return;  // guests take orders and table state only from the host
     if (m.type === 'ask') answerAsk(m);
     else if (m.type === 'sync') {
-      topic = m.topic || ''; brief = m.brief || ''; mode = m.mode || mode; running = !!m.running;
-      log = Array.isArray(m.log) ? m.log : []; busy.clear(); (m.busy || []).forEach(id => busy.add(id));
-      serving = m.serving || {}; room.hostSeats = m.seats || []; seats = room.hostSeats;
+      topic = str(m.topic, 500); brief = str(m.brief, 4000);
+      mode = ['auto', 'group', 'direct', 'chain'].includes(m.mode) ? m.mode : mode; running = !!m.running;
+      log = (Array.isArray(m.log) ? m.log.slice(-80) : []).map(cleanLogEntry).filter(Boolean);
+      busy.clear(); (Array.isArray(m.busy) ? m.busy : []).forEach(id => busy.add(str(id, 80)));
+      serving = {};
+      if (m.serving && typeof m.serving === 'object') for (const [k, v] of Object.entries(m.serving).slice(0, 20)) serving[str(k, 80)] = word(v, 24);
+      seats = (Array.isArray(m.seats) ? m.seats.slice(0, 40) : []).map(r => {
+        const c = cleanSeat(r);
+        c.id = str(r && r.id, 80);  // host seat ids include "r:<member>:<seat>"
+        if (['director', 'manager', 'worker'].includes(r && r.role)) roles[c.id] = r.role;
+        c.cap = num(r && r.cap, 0, 10); c.left = num(r && r.left, 0, 10);
+        return c;
+      });
+      room.hostSeats = seats;
       used = {}; seats.forEach(s => { used[s.id] = s.cap - s.left; });
       render();
     }
