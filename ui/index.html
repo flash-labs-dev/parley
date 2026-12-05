@@ -1523,7 +1523,7 @@ function onRoomMessage(m) {
       else if (m.action === 'wrap' && mode === 'auto') { wrapUp(who); }
       else if (m.action === 'clear' && !busy.size) { running = false; log = []; topic = ''; newRound(); say('cleared the chat'); }
       else if (m.action === 'mode' && ['auto', 'group', 'chain'].includes(m.value) && m.value !== mode) { running = false; mode = m.value; say(`switched to ${m.value}`); }
-      else if (m.action === 'brief' && typeof m.text === 'string') { brief = m.text.slice(0, 4000); localStorage.rtBrief = brief; say('updated the project brief'); }
+      else if (m.action === 'brief' && typeof m.text === 'string') { brief = m.text.slice(0, 4000); say('updated the project brief (for this room only)'); }
       else if (m.action === 'role' && ['director', 'manager', 'worker'].includes(m.value) && seats.some(x => x.id === m.seat)) {
         if (m.value === 'director') seats.forEach(x => { if (roleOf(x.id) === 'director') roles[x.id] = 'manager'; });
         roles[m.seat] = m.value; localStorage.rtRoles2 = JSON.stringify(roles);
@@ -1580,6 +1580,7 @@ function openRoom(role, code) {
 }
 
 function leaveRoom(why) {
+  if (room.role === 'host') brief = localStorage.rtBrief || '';  // a friend's brief edit only lasts while the room is open
   const ws = room.ws, wasGuest = room.role === 'guest';
   Object.values(room.pending).forEach(done => done({error: 'left the room'}));
   Object.assign(room, {role: null, ws: null, code: '', myId: null, members: [], remote: {}, pending: {}});

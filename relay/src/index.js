@@ -48,6 +48,7 @@ export class Room {
       if (!allowed.includes(msg.type)) return;
       if (msg.to !== undefined && typeof msg.to !== 'string') return;
       msg.from = me.id; // senders can't pretend to be someone else
+      if (msg.type === 'control') msg.to = [...this.members.values()].find((m) => m.host)?.id;  // button presses go to the host only
       const out = JSON.stringify(msg);
       for (const [ws, other] of this.members) {
         if (ws === server || (msg.to && msg.to !== other.id)) continue;
