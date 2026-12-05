@@ -142,6 +142,29 @@
   .team-row select { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
     padding: 6px 10px; font: inherit; font-size: 13px; }
   .team-row select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  dialog.wide { width: 720px; max-height: 86vh; overflow: auto; }
+  .sec { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); margin: 18px 0 8px; }
+  .key-row { display: grid; grid-template-columns: 150px 1fr auto auto; align-items: center; gap: 8px; padding: 6px 0;
+    border-top: 1px solid var(--line); }
+  .key-row:first-of-type { border-top: 0; }
+  .key-row b { font-weight: 500; font-size: 13px; }
+  .key-row .st { font-size: 11px; color: var(--faint); }
+  .key-row .st.ok { color: #4fc3a1; }
+  .field { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 10px; font: inherit; font-size: 13px; min-width: 0; width: 100%; }
+  .field:focus { outline: none; border-color: #4a423a; }
+  .field:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .small-btn { all: unset; cursor: pointer; font-size: 12.5px; color: var(--text); background: #2a2622; border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 12px; white-space: nowrap; }
+  .small-btn:hover { border-color: #4a423a; }
+  .small-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .add-grid label { font-size: 12px; color: var(--dim); display: flex; flex-direction: column; gap: 4px; }
+  .add-grid .check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+  .mine { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .mine .mono { color: var(--faint); font-size: 11px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { font-size: 12px; color: var(--faint); margin-top: 8px; min-height: 18px; }
+  .note.bad { color: var(--bad); }
   @media (prefers-reduced-motion: reduce) { .seat.speaking .avatar::after, .typing i { animation: none; } }
 </style>
 </head>
@@ -158,6 +181,7 @@
   <div class="meta">
     <button class="brief-btn" id="briefBtn"><i></i>Project brief</button>
     <button class="brief-btn" id="teamBtn">Team</button>
+    <button class="brief-btn" id="keysBtn">Keys</button>
     <span class="rounds" id="rounds"></span>
     <span class="pill"><span class="dot"></span><span id="seated"></span></span>
   </div>
@@ -213,6 +237,30 @@
   <div class="dlg-row"><button class="go" id="teamDone">Done</button></div>
 </dialog>
 
+<dialog id="keysDlg" class="wide">
+  <h2>Keys &amp; models</h2>
+  <p>Paste a key for any provider you use. Keys are saved in Windows Credential Manager on this PC and only ever go to their own provider.
+     An environment variable with the name shown also works.</p>
+  <div class="sec">API keys</div>
+  <div id="keyRows"></div>
+  <div class="sec">Add a seat</div>
+  <div class="add-grid">
+    <label>Provider<select class="field" id="addProv"></select></label>
+    <label>Model<input class="field" id="addModel" list="modelList" placeholder="Pick or type a model id"><datalist id="modelList"></datalist></label>
+    <label>Name at the table<input class="field" id="addName" maxlength="20" placeholder="e.g. GPT"></label>
+    <label id="baseWrap" hidden>Address (custom only)<input class="field" id="addBase" placeholder="https://example.com/v1"></label>
+    <label class="check"><input type="checkbox" id="addFree"> Free tier (5 turns a round instead of 10)</label>
+  </div>
+  <div class="dlg-row" style="justify-content:flex-start">
+    <button class="small-btn" id="loadModels">Load models</button>
+    <button class="go" id="addSeat">Add seat</button>
+  </div>
+  <div class="note" id="keysNote"></div>
+  <div class="sec">Your seats</div>
+  <div id="mySeats"></div>
+  <div class="dlg-row"><button class="go" id="keysDone">Done</button></div>
+</dialog>
+
 <script>
 const invoke = window.__TAURI__.core.invoke;
 const $ = s => document.querySelector(s);
@@ -220,7 +268,9 @@ const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','
 const clock = () => new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
 const NL = String.fromCharCode(10);
 
-let seats = [], mode = 'auto', running = false, topic = '', target = null;
+let seats = [], builtins = [], providers = [], mode = 'auto', running = false, topic = '', target = null;
+let mySeats = JSON.parse(localStorage.rtSeats || '[]');  // seats the user added: {id, name, provider, model, base, paid}
+const PALETTE = ['#7fd1c7', '#e6a3d0', '#a7c957', '#f4a261', '#90b4ff', '#d4a5ff', '#ffd166', '#ef8f7a'];
 const busy = new Set();   // seats waiting on a reply right now
 let serving = {};          // worker id -> manager name it is working for
 let brief = localStorage.rtBrief || '';
@@ -249,7 +299,8 @@ async function ask(id, work = null, label = null) {
   const history = log.filter(m => m.id !== 'div' && !m.error).map(m => ({who: m.who, text: m.text}));
   const others = active().filter(o => o.id !== id).map(o => o.name);
   let res;
-  try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work})}; }
+  const api = s.provider ? {name: s.name, provider: s.provider, model: s.model, base: s.base || null} : null;
+  try { res = {text: await invoke('say', {seat: id, topic, brief, history, others, work, api})}; }
   catch (e) { res = {error: String(e)}; }
   busy.delete(id);
   log.push({id, who: s.name, time: clock(), role: label || (work ? work.role : null),
@@ -598,7 +649,89 @@ $('#save').onclick = () => {
     .finally(() => setTimeout(() => { $('#save').textContent = 'Save'; }, 2500));
 };
 
-invoke('seats').then(s => { seats = s; render(); });
+function mergeSeats() {
+  const has = id => providers.find(p => p.id === id)?.has_key;
+  seats = builtins.concat(mySeats.map((m, i) => ({
+    id: m.id, name: m.name, letter: m.name[0].toUpperCase(), color: PALETTE[i % PALETTE.length],
+    model: m.model, paid: m.paid, provider: m.provider, base: m.base,
+    unavailable: has(m.provider) ? null : 'no key (add one in Keys)',
+  })));
+}
+async function reload() {
+  [builtins, providers] = await Promise.all([invoke('seats'), invoke('providers')]);
+  mergeSeats(); render();
+}
+
+// ---- Keys & models dialog
+function renderKeys() {
+  $('#keyRows').innerHTML = providers.map(p => `<div class="key-row">
+    <b>${esc(p.name)}</b>
+    <input class="field" type="password" autocomplete="off" data-p="${p.id}" placeholder="${p.has_key ? 'Key saved · paste to replace' : esc(p.env)}">
+    <button class="small-btn" data-save="${p.id}">Save</button>
+    <button class="small-btn" data-forget="${p.id}"${p.has_key ? '' : ' style="visibility:hidden"'}>Forget</button>
+  </div>`).join('');
+  const sel = $('#addProv'), cur = sel.value;
+  sel.innerHTML = providers.map(p => `<option value="${p.id}">${esc(p.name)}${p.has_key ? '' : ' (no key)'}</option>`).join('');
+  if (cur) sel.value = cur;
+  syncAddForm();
+  $('#mySeats').innerHTML = mySeats.length ? mySeats.map(m => `<div class="mine"><b>${esc(m.name)}</b>
+      <span class="mono">${esc(m.provider)} · ${esc(m.model)}${m.paid ? '' : ' · free'}</span>
+      <button class="small-btn" data-remove="${m.id}">Remove</button></div>`).join('')
+    : '<div class="note">No seats added yet.</div>';
+}
+function syncAddForm() {
+  const p = providers.find(x => x.id === $('#addProv').value);
+  if (!p) return;
+  $('#addFree').checked = p.free;
+  $('#baseWrap').hidden = p.id !== 'custom';
+  if (p.id === 'custom') $('#addBase').value = localStorage.rtCustomBase || '';
+  $('#addName').placeholder = p.name.split(' ')[0];
+}
+const note = (t, bad) => { $('#keysNote').textContent = t; $('#keysNote').classList.toggle('bad', !!bad); };
+$('#keysBtn').onclick = () => { note(''); renderKeys(); $('#keysDlg').showModal(); };
+$('#keysDone').onclick = () => { $('#keysDlg').close(); mergeSeats(); render(); };
+$('#addProv').onchange = () => { $('#modelList').innerHTML = ''; syncAddForm(); };
+$('#keyRows').onclick = async e => {
+  const id = e.target.dataset.save || e.target.dataset.forget;
+  if (!id) return;
+  const input = $(`#keyRows input[data-p="${id}"]`);
+  const key = e.target.dataset.save ? input.value.trim() : '';
+  if (e.target.dataset.save && !key) return note('Paste a key first.', true);
+  try { await invoke('set_key', {providerId: id, key}); input.value = ''; note(key ? 'Key saved.' : 'Key forgotten.'); }
+  catch (err) { note(String(err), true); }
+  providers = await invoke('providers'); renderKeys(); mergeSeats(); render();
+};
+$('#loadModels').onclick = async () => {
+  const provider = $('#addProv').value, base = $('#addBase').value.trim() || null;
+  if (provider === 'custom') localStorage.rtCustomBase = base || '';
+  note('Loading models…');
+  try {
+    const ids = await invoke('list_models', {providerId: provider, base});
+    $('#modelList').innerHTML = ids.map(m => `<option value="${esc(m)}">`).join('');
+    note(`${ids.length} models found. Click the Model box to pick one.`);
+  } catch (err) { note(String(err), true); }
+};
+$('#addSeat').onclick = () => {
+  const provider = $('#addProv').value, model = $('#addModel').value.trim();
+  const name = ($('#addName').value.trim() || $('#addName').placeholder).replace(/[^\w]/g, '').slice(0, 20);  // letters, digits, _ only, so @Name works
+  if (!model) return note('Pick or type a model first.', true);
+  if (!name) return note('Give the seat a name.', true);
+  if (seats.some(s => s.name.toLowerCase() === name.toLowerCase())) return note('Another seat already has that name.', true);
+  const base = provider === 'custom' ? ($('#addBase').value.trim() || null) : null;
+  mySeats.push({id: 'u' + Date.now(), name, provider, model, base, paid: !$('#addFree').checked});
+  localStorage.rtSeats = JSON.stringify(mySeats);
+  $('#addModel').value = ''; $('#addName').value = '';
+  note(`${name} added. It joins the worker pool; change its role under Team.`);
+  mergeSeats(); renderKeys(); render();
+};
+$('#mySeats').onclick = e => {
+  const id = e.target.dataset.remove; if (!id) return;
+  mySeats = mySeats.filter(m => m.id !== id);
+  localStorage.rtSeats = JSON.stringify(mySeats);
+  mergeSeats(); renderKeys(); render();
+};
+
+reload();
 </script>
 </body>
 </html>

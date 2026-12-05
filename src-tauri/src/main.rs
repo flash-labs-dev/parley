@@ -20,23 +20,90 @@ struct Seat {
     model: &'static str,
     /// OpenAI-compatible base URL; None = local CLI agent.
     base: Option<&'static str>,
-    key: Option<&'static str>,
+}
+
+/// API providers that speak the OpenAI chat-completions format. Keys are looked up by `id`.
+struct Provider {
+    id: &'static str,
+    name: &'static str,
+    base: &'static str,
+    /// Environment variable checked when no key is saved in the app.
+    env: &'static str,
+    /// Has a usable free tier, so seats on it get the free turn limit by default.
+    free: bool,
+}
+
+const PROVIDERS: &[Provider] = &[
+    Provider { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", env: "OPENAI_API_KEY", free: false },
+    Provider { id: "anthropic", name: "Anthropic", base: "https://api.anthropic.com/v1", env: "ANTHROPIC_API_KEY", free: false },
+    Provider { id: "gemini", name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", env: "GEMINI_API_KEY", free: true },
+    Provider { id: "groq", name: "Groq", base: "https://api.groq.com/openai/v1", env: "GROQ_API_KEY", free: true },
+    Provider { id: "openrouter", name: "OpenRouter", base: "https://openrouter.ai/api/v1", env: "OPENROUTER_API_KEY", free: true },
+    Provider { id: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1", env: "DEEPSEEK_API_KEY", free: false },
+    Provider { id: "mistral", name: "Mistral", base: "https://api.mistral.ai/v1", env: "MISTRAL_API_KEY", free: false },
+    Provider { id: "xai", name: "xAI", base: "https://api.x.ai/v1", env: "XAI_API_KEY", free: false },
+    Provider { id: "together", name: "Together", base: "https://api.together.xyz/v1", env: "TOGETHER_API_KEY", free: false },
+    Provider { id: "fireworks", name: "Fireworks", base: "https://api.fireworks.ai/inference/v1", env: "FIREWORKS_API_KEY", free: false },
+    Provider { id: "cerebras", name: "Cerebras", base: "https://api.cerebras.ai/v1", env: "CEREBRAS_API_KEY", free: true },
+    // Any other OpenAI-compatible service; its address comes from the UI.
+    Provider { id: "custom", name: "Custom (OpenAI-compatible)", base: "", env: "PARLEY_CUSTOM_API_KEY", free: false },
+];
+
+fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// A key saved in the app (Windows Credential Manager) wins over the environment variable.
+fn get_key(provider_id: &str) -> Option<String> {
+    stored_key(provider_id).or_else(|| provider(provider_id).and_then(|p| env_key(p.env)))
+}
+
+#[cfg(windows)]
+fn stored_key(provider_id: &str) -> Option<String> {
+    keyring::Entry::new("parley", provider_id).ok()?.get_password().ok().filter(|k| !k.is_empty())
+}
+#[cfg(not(windows))]
+fn stored_key(_: &str) -> Option<String> {
+    None
+}
+
+/// A seat the user added: any provider, any model.
+#[derive(Deserialize)]
+struct ApiSeat {
+    name: String,
+    provider: String,
+    model: String,
+    /// Only for the custom provider.
+    base: Option<String>,
+}
+
+fn base_for(provider_id: &str, custom: Option<&str>) -> Result<String, String> {
+    let p = provider(provider_id).ok_or("unknown provider")?;
+    if p.id != "custom" {
+        return Ok(p.base.to_string());
+    }
+    let b = custom.unwrap_or("").trim().trim_end_matches('/');
+    if b.starts_with("https://") || b.starts_with("http://localhost") || b.starts_with("http://127.0.0.1") {
+        Ok(b.to_string())
+    } else {
+        Err("custom address must start with https:// (or http://localhost)".into())
+    }
 }
 
 // Cheapest model each provider offers.
 const SEATS: &[Seat] = &[
-    Seat { id: "claude", name: "Claude", letter: "C", color: "#d97757", model: "haiku", base: None, key: None },
+    Seat { id: "claude", name: "Claude", letter: "C", color: "#d97757", model: "haiku", base: None },
     // Codex uses whatever model its own config picks, at low reasoning effort.
-    Seat { id: "codex", name: "Codex", letter: "X", color: "#e8e1d6", model: "codex (low effort)", base: None, key: None },
-    Seat { id: "opencode", name: "OpenCode", letter: "O", color: "#4fc3a1", model: "deepseek-v4.1-flash-free", base: None, key: None },
+    Seat { id: "codex", name: "Codex", letter: "X", color: "#e8e1d6", model: "codex (low effort)", base: None },
+    Seat { id: "opencode", name: "OpenCode", letter: "O", color: "#4fc3a1", model: "deepseek-v4.1-flash-free", base: None },
     Seat { id: "gemini", name: "Gemini", letter: "G", color: "#6ea8fe", model: "gemini-flash-lite-latest",
-           base: Some("https://generativelanguage.googleapis.com/v1beta/openai"), key: Some("GEMINI_API_KEY") },
+           base: Some("https://generativelanguage.googleapis.com/v1beta/openai") },
     Seat { id: "groq", name: "Groq", letter: "Q", color: "#f0c35a", model: "openai/gpt-oss-20b",
-           base: Some("https://api.groq.com/openai/v1"), key: Some("GROQ_API_KEY") },
+           base: Some("https://api.groq.com/openai/v1") },
     Seat { id: "openrouter", name: "OpenRouter", letter: "R", color: "#b48cf2", model: "openrouter/free",
-           base: Some("https://openrouter.ai/api/v1"), key: Some("OPENROUTER_API_KEY") },
+           base: Some("https://openrouter.ai/api/v1") },
     Seat { id: "ollama", name: "Ollama", letter: "L", color: "#ef6f8a", model: "local model",
-           base: Some("http://localhost:11434/v1"), key: None },
+           base: Some("http://localhost:11434/v1") },
 ];
 
 // Seats that cost money (Claude runs on the paid subscription). Everyone else is a free tier or local.
@@ -98,10 +165,8 @@ fn availability(s: &Seat) -> Option<String> {
         "opencode" => return which("opencode").is_none().then(|| "opencode missing".into()),
         _ => {}
     }
-    if let Some(k) = s.key {
-        if env_key(k).is_none() {
-            return Some(format!("no {k}"));
-        }
+    if s.base.is_some() && s.id != "ollama" && get_key(s.id).is_none() {
+        return Some("no key (add one in Keys)".into());
     }
     if s.id == "ollama"
         && ureq::get("http://localhost:11434/api/tags").timeout(Duration::from_secs(1)).call().is_err()
@@ -118,12 +183,11 @@ fn add_brief(system: &mut String, brief: &str) {
     }
 }
 
-fn build_prompt(s: &Seat, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>) -> (String, String) {
+fn build_prompt(name: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>) -> (String, String) {
     if let Some(w) = work {
         let mut system = format!(
             "You are {name}, the {role} on a small AI team: one director, a few managers, and workers under them. \
              Plain text only: no markdown headings, no bold. Be concrete and stick to what you were asked.",
-            name = s.name,
             role = w.role
         );
         add_brief(&mut system, brief);
@@ -135,7 +199,6 @@ fn build_prompt(s: &Seat, topic: &str, brief: &str, history: &[Msg], others: &[S
          Have real opinions. Disagree when you actually disagree, ask a pointed question now and then, \
          and never just agree or summarize what others said. You can address someone as @Name. \
          If the human pings you with @, answer them directly.",
-        name = s.name,
         others = others.join(", ")
     );
     add_brief(&mut system, brief);
@@ -143,7 +206,7 @@ fn build_prompt(s: &Seat, topic: &str, brief: &str, history: &[Msg], others: &[S
     let start = history.len().saturating_sub(30);
     let lines: Vec<String> = history[start..].iter().map(|m| format!("{}: {}", m.who, m.text)).collect();
     let chat = if lines.is_empty() { "(nobody has spoken yet, you open)".to_string() } else { lines.join("\n") };
-    let user = format!("Topic: {topic}\n\nChat so far:\n{chat}\n\nYour turn, {}. Write only your message.", s.name);
+    let user = format!("Topic: {topic}\n\nChat so far:\n{chat}\n\nYour turn, {name}. Write only your message.");
     (system, user)
 }
 
@@ -161,37 +224,54 @@ fn ollama_model() -> String {
         .unwrap_or_else(|| "llama3.2".into())
 }
 
-fn call_openai(s: &Seat, system: &str, user: &str) -> Result<String, String> {
-    let secs = if s.id == "ollama" { 180 } else { 120 };
-    let mut req = ureq::post(&format!("{}/chat/completions", s.base.unwrap()))
+fn api_request(method: &str, url: &str, provider_id: &str, key: Option<&str>, secs: u64) -> ureq::Request {
+    let mut req = ureq::request(method, url)
         .timeout(Duration::from_secs(secs))
         // Groq's Cloudflare front rejects some default library user agents (error 1010).
         .set("User-Agent", "parley/0.1");
-    if let Some(k) = s.key {
-        req = req.set("Authorization", &format!("Bearer {}", env_key(k).unwrap_or_default()));
+    if let Some(k) = key {
+        req = req.set("Authorization", &format!("Bearer {k}"));
+        if provider_id == "anthropic" {
+            req = req.set("x-api-key", k).set("anthropic-version", "2023-06-01");
+        }
     }
-    if s.id == "openrouter" {
+    if provider_id == "openrouter" {
         req = req.set("X-Title", "parley");
     }
+    req
+}
+
+fn status_error(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::Status(code, r) => {
+            let text: String = r.into_string().unwrap_or_default().chars().take(200).collect();
+            format!("HTTP {code}: {text}")
+        }
+        e => e.to_string(),
+    }
+}
+
+/// One chat-completions call. `provider_id` picks the key and any provider-specific headers.
+fn call_api(provider_id: &str, base: &str, model: &str, system: &str, user: &str) -> Result<String, String> {
+    let key = if provider_id == "ollama" { None } else { Some(get_key(provider_id).ok_or("no key (add one in Keys)")?) };
+    let secs = if provider_id == "ollama" { 180 } else { 120 };
+    let req = api_request("POST", &format!("{base}/chat/completions"), provider_id, key.as_deref(), secs);
     let body = json!({
-        "model": if s.id == "ollama" { ollama_model() } else { s.model.to_string() }, "max_tokens": 4096, // free reasoning models burn tokens thinking first
+        "model": model, "max_tokens": 4096, // free reasoning models burn tokens thinking first
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]
     });
     let resp = match req.send_json(body) {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let text: String = r.into_string().unwrap_or_default().chars().take(200).collect();
-            return Err(format!("HTTP {code}: {text}"));
-        }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(status_error(e)),
     };
     let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
     Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
 }
 
-// OpenCode config for chat seats: no shell, no edits, no web, and no reads outside its own empty folder.
+// OpenCode config for chat seats: no shell, edits, web or search, no sub-agents, and no reads outside its own
+// empty folder. (A blanket "*": "deny" stops it from answering at all, so the risky tools are listed one by one.)
 const OPENCODE_LOCKDOWN: &str =
-    r#"{"permission":{"bash":"deny","edit":"deny","webfetch":"deny","external_directory":"deny"}}"#;
+    r#"{"permission":{"bash":"deny","edit":"deny","webfetch":"deny","websearch":"deny","codesearch":"deny","task":"deny","external_directory":"deny"}}"#;
 
 // No timeout on CLI agents yet; add a kill timer if one ever hangs.
 fn call_cli(s: &Seat, system: &str, user: &str) -> Result<String, String> {
@@ -306,17 +386,89 @@ fn clean(text: &str, name: &str) -> String {
     t.trim().to_string()
 }
 
-fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>) -> Result<String, String> {
+fn say_blocking(seat: &str, topic: &str, brief: &str, history: &[Msg], others: &[String], work: Option<&Work>,
+                api: Option<&ApiSeat>) -> Result<String, String> {
+    let topic: String = topic.chars().take(500).collect();
+    let brief: String = brief.trim().chars().take(4000).collect();
+    if let Some(a) = api {
+        let base = base_for(&a.provider, a.base.as_deref())?;
+        let name: String = a.name.chars().take(40).collect();
+        let (system, user) = build_prompt(&name, &topic, &brief, history, others, work);
+        let text = clean(&call_api(&a.provider, &base, &a.model, &system, &user)?, &name);
+        return Ok(if text.is_empty() { "(said nothing)".into() } else { text });
+    }
     let s = SEATS.iter().find(|s| s.id == seat).ok_or("unknown seat")?;
     if let Some(reason) = availability(s) {
         return Err(reason);
     }
-    let topic: String = topic.chars().take(500).collect();
-    let brief: String = brief.trim().chars().take(4000).collect();
-    let (system, user) = build_prompt(s, &topic, &brief, history, others, work);
-    let raw = if s.base.is_some() { call_openai(s, &system, &user)? } else { call_cli(s, &system, &user)? };
+    let (system, user) = build_prompt(s.name, &topic, &brief, history, others, work);
+    let raw = match s.base {
+        Some(base) => {
+            let model = if s.id == "ollama" { ollama_model() } else { s.model.to_string() };
+            call_api(s.id, base, &model, &system, &user)?
+        }
+        None => call_cli(s, &system, &user)?,
+    };
     let text = clean(&raw, s.name);
     Ok(if text.is_empty() { "(said nothing)".into() } else { text })
+}
+
+#[derive(Serialize)]
+struct ProviderInfo {
+    id: &'static str,
+    name: &'static str,
+    env: &'static str,
+    free: bool,
+    has_key: bool,
+}
+
+#[tauri::command]
+fn providers() -> Vec<ProviderInfo> {
+    PROVIDERS.iter().map(|p| ProviderInfo { id: p.id, name: p.name, env: p.env, free: p.free, has_key: get_key(p.id).is_some() }).collect()
+}
+
+/// Save (or, with an empty key, forget) a provider's key in Windows Credential Manager.
+/// The key itself never goes back to the page.
+#[tauri::command]
+fn set_key(provider_id: String, key: String) -> Result<(), String> {
+    provider(&provider_id).ok_or("unknown provider")?;
+    let key = key.trim();
+    #[cfg(windows)]
+    {
+        let entry = keyring::Entry::new("parley", &provider_id).map_err(|e| e.to_string())?;
+        if key.is_empty() {
+            let _ = entry.delete_credential();
+            Ok(())
+        } else {
+            entry.set_password(key).map_err(|e| e.to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        Err("saving keys in the app is Windows-only for now; set the environment variable instead".into())
+    }
+}
+
+/// Model ids the provider offers for this key, for the seat picker.
+#[tauri::command]
+async fn list_models(provider_id: String, base: Option<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = base_for(&provider_id, base.as_deref())?;
+        let key = get_key(&provider_id).ok_or("no key saved for this provider")?;
+        let resp = api_request("GET", &format!("{base}/models"), &provider_id, Some(&key), 20).call().map_err(status_error)?;
+        let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+        let list = v["data"].as_array().or_else(|| v["models"].as_array()).cloned().unwrap_or_default();
+        let mut ids: Vec<String> = list.iter()
+            .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
+            .map(|id| id.trim_start_matches("models/").to_string())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -332,8 +484,9 @@ async fn seats() -> Vec<SeatInfo> {
 }
 
 #[tauri::command]
-async fn say(seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>, work: Option<Work>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref()))
+async fn say(seat: String, topic: String, brief: String, history: Vec<Msg>, others: Vec<String>, work: Option<Work>,
+             api: Option<ApiSeat>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || say_blocking(&seat, &topic, &brief, &history, &others, work.as_ref(), api.as_ref()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -349,6 +502,17 @@ fn save(md: String) -> Result<String, String> {
 }
 
 fn main() {
+    // `parley --api <provider> <model>` lists the provider's models and asks one question through it.
+    let args: Vec<String> = env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--api") {
+        let (provider_id, model) = (args.get(i + 1).cloned().unwrap_or_default(), args.get(i + 2).cloned().unwrap_or_default());
+        let models = tauri::async_runtime::block_on(list_models(provider_id.clone(), None));
+        println!("models: {:?}", models.map(|m| format!("{} found, e.g. {:?}", m.len(), m.iter().take(3).collect::<Vec<_>>())));
+        let seat = ApiSeat { name: "Tester".into(), provider: provider_id, model, base: None };
+        let history = vec![Msg { who: "You".into(), text: "thoughts?".into() }];
+        println!("reply: {:?}", say_blocking("", "pineapple on pizza", "", &history, &["Claude".into()], None, Some(&seat)));
+        return;
+    }
     // `parley --selftest` asks every available seat one question and prints the replies.
     if env::args().any(|a| a == "--selftest") {
         let history = vec![Msg { who: "You".into(), text: "thoughts?".into() }];
@@ -364,7 +528,7 @@ fn main() {
                     task: "The human gave the team this task:\nName the shop and plan its opening week.\n\nYour managers: Gemini, Groq. \
                            Split the task into one clear assignment per manager. Reply ONLY with one line per manager, like:\n@Gemini: their assignment".into(),
                 });
-                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref());
+                let r = say_blocking(s.id, "what should we call it?", "We are opening a pizza shop that sells only pineapple pizza.", &history, &others, work.as_ref(), None);
                 println!("{:<10} {:>5.1}s  {:?}", s.id, t.elapsed().as_secs_f32(), r.map(|t| t.chars().take(120).collect::<String>()));
             })
         }).collect();
@@ -385,7 +549,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![seats, say, save])
+        .invoke_handler(tauri::generate_handler![seats, say, save, providers, set_key, list_models])
         .run(tauri::generate_context!())
         .expect("error while running Parley");
 }
@@ -400,5 +564,28 @@ mod tests {
         assert_eq!(clean("<think>hmm</think>  **Groq**: nope", "Groq"), "nope");
         assert_eq!(clean("Claude: sure", "Claude"), "sure");
         assert_eq!(clean("Claudette: hi", "Claude"), "Claudette: hi");
+    }
+
+    #[test]
+    fn custom_address_must_be_https_or_local() {
+        assert!(base_for("custom", Some("https://example.com/v1/")).unwrap() == "https://example.com/v1");
+        assert!(base_for("custom", Some("http://localhost:8080/v1")).is_ok());
+        assert!(base_for("custom", Some("http://example.com/v1")).is_err());
+        assert!(base_for("custom", Some("file:///etc/passwd")).is_err());
+        assert_eq!(base_for("groq", Some("https://evil.example")).unwrap(), "https://api.groq.com/openai/v1");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_key_round_trip() {
+        // Uses the real Credential Manager under the "custom" slot, then removes it.
+        let before = stored_key("custom");
+        set_key("custom".into(), "test-key-123".into()).unwrap();
+        assert_eq!(get_key("custom").as_deref(), Some("test-key-123"));
+        set_key("custom".into(), String::new()).unwrap();
+        assert_eq!(stored_key("custom"), None);
+        if let Some(k) = before {
+            set_key("custom".into(), k).unwrap();
+        }
     }
 }

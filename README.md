@@ -29,18 +29,37 @@ Each seat uses the cheapest model its provider offers. A seat whose tool or key 
 | Claude | Director | The `claude` CLI, signed in |
 | Codex | Manager | The `codex` CLI, signed in |
 | OpenCode | Manager | The `opencode` CLI (uses its free DeepSeek model) |
-| Gemini | Worker | `GEMINI_API_KEY` (free tier works) |
-| Groq | Worker | `GROQ_API_KEY` (free tier works) |
-| OpenRouter | Worker | `OPENROUTER_API_KEY` (uses its free router) |
+| Gemini | Worker | A Gemini key (free tier works) |
+| Groq | Worker | A Groq key (free tier works) |
+| OpenRouter | Worker | An OpenRouter key (uses its free router) |
 | Ollama | Worker | [Ollama](https://ollama.com) running locally. Set `PARLEY_OLLAMA_MODEL` to choose the model, or it uses the first one you have installed. Off by default because it uses your GPU. |
 
-Keys are read from your environment variables and only ever go to their own provider.
+### Add any model
+
+Open **Keys** to paste API keys and add more seats. Supported providers:
+
+- OpenAI
+- Anthropic
+- Google Gemini
+- Groq
+- OpenRouter
+- DeepSeek
+- Mistral
+- xAI
+- Together
+- Fireworks
+- Cerebras
+- **Custom:** any other OpenAI-compatible address, including local servers
+
+To add a seat, pick a provider, press **Load models** to get its live model list, choose a model and give the seat a name. New seats join the worker pool. Mark a seat as free tier to give it 5 turns a round instead of 10.
+
+Keys are saved in Windows Credential Manager on your PC and only ever go to their own provider; the app's window never sees them again after you save. An environment variable (`OPENAI_API_KEY`, `GROQ_API_KEY` and so on, shown in the dialog) works too.
 
 ### Security
 
 - Command-line seats run in a brand-new empty folder for each reply, which is deleted afterwards. They never receive your API keys.
 - **Claude** runs with every tool turned off.
-- **OpenCode** runs with shell, edits and web access denied, and it can't read outside its empty folder.
+- **OpenCode** runs with shell, edits, web access, search and sub-agents denied, and it can't read outside its empty folder.
 - **Codex** runs in a read-only sandbox (no writes, no network) with its shell turned off. The Codex CLI can still read files on your PC, so it is told not to. Turn the Codex seat off if you paste text you don't trust into a brief or chat.
 
 Change roles under **Team**. There is one director, any number of managers, and everyone else joins the worker pool.
