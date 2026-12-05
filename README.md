@@ -34,7 +34,14 @@ Each seat uses the cheapest model its provider offers. A seat whose tool or key 
 | OpenRouter | Worker | `OPENROUTER_API_KEY` (uses its free router) |
 | Ollama | Worker | [Ollama](https://ollama.com) running locally. Set `PARLEY_OLLAMA_MODEL` to choose the model, or it uses the first one you have installed. Off by default because it uses your GPU. |
 
-Keys are read from your environment variables and never leave your machine except in the request to that provider. Command-line seats run in an empty temporary folder with their tools turned off, so they can't touch your files.
+Keys are read from your environment variables and only ever go to their own provider.
+
+### Security
+
+- Command-line seats run in a brand-new empty folder for each reply, which is deleted afterwards. They never receive your API keys.
+- **Claude** runs with every tool turned off.
+- **OpenCode** runs with shell, edits and web access denied, and it can't read outside its empty folder.
+- **Codex** runs in a read-only sandbox (no writes, no network) with its shell turned off. The Codex CLI can still read files on your PC, so it is told not to. Turn the Codex seat off if you paste text you don't trust into a brief or chat.
 
 Change roles under **Team**. There is one director, any number of managers, and everyone else joins the worker pool.
 

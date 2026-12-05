@@ -189,13 +189,24 @@ fn call_openai(s: &Seat, system: &str, user: &str) -> Result<String, String> {
     Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
 }
 
+// OpenCode config for chat seats: no shell, no edits, no web, and no reads outside its own empty folder.
+const OPENCODE_LOCKDOWN: &str =
+    r#"{"permission":{"bash":"deny","edit":"deny","webfetch":"deny","external_directory":"deny"}}"#;
+
 // No timeout on CLI agents yet; add a kill timer if one ever hangs.
 fn call_cli(s: &Seat, system: &str, user: &str) -> Result<String, String> {
-    // Run in an empty folder so the agent never reads or touches a project.
-    let scratch = env::temp_dir().join("parley-scratch");
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    // A brand-new empty folder for every call, removed afterwards, so the agent has no project to
+    // read and nothing is shared between calls. create_dir (not _all) fails if the name already exists.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let last_file = scratch.join(format!("codex-{stamp}.txt"));
+    let scratch = env::temp_dir().join(format!("parley-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
+    let result = run_cli(s, system, user, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+fn run_cli(s: &Seat, system: &str, user: &str, scratch: &std::path::Path) -> Result<String, String> {
+    let last_file = scratch.join("codex-last-message.txt");
     let (mut cmd, input) = if s.id == "claude" {
         let mut c = Command::new(which("claude").ok_or("claude CLI missing")?);
         // No tools, MCP, hooks or settings: just the model talking.
@@ -204,18 +215,29 @@ fn call_cli(s: &Seat, system: &str, user: &str) -> Result<String, String> {
     } else if s.id == "codex" {
         // Read-only sandbox, no saved session; the final message lands in a file, free of its logs.
         let mut c = Command::new(which("codex").ok_or("codex CLI missing")?);
+        // Shell tool off and a read-only sandbox (no writes, no network). Codex can still read files,
+        // so it is told not to; the README says so too.
         c.args(["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never",
-                "-c", "model_reasoning_effort=low", "-o"]).arg(&last_file).arg("-");
-        (c, format!("{system}\n\n{user}"))
+                "-c", "model_reasoning_effort=low", "-c", "features.shell_tool=false", "-o"]).arg(&last_file).arg("-");
+        (c, format!("{system}\n\nDo not read files or run commands. Answer only from the text below.\n\n{user}"))
     } else {
         let mut c = Command::new(which("opencode").ok_or("opencode missing")?);
-        c.args(["run", "-m", &format!("opencode/{}", s.model)]).env("OPENCODE_DISABLE_CLAUDE_CODE", "1");
+        c.args(["run", "-m", &format!("opencode/{}", s.model)])
+            .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+            .env("OPENCODE_CONFIG_CONTENT", OPENCODE_LOCKDOWN);
         let input = format!(
             "Ignore any global rules, skills, memory tools and scoring footers. Do not call any tools.\n\n{system}\n\n{user}"
         );
         (c, input)
     };
-    cmd.current_dir(&scratch).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(scratch).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // The CLIs sign in with their own saved logins; they never need the API keys in our environment.
+    for (k, _) in env::vars_os() {
+        let name = k.to_string_lossy().to_uppercase();
+        if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|w| name.contains(w)) {
+            cmd.env_remove(&k);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
