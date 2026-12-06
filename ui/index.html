@@ -737,7 +737,7 @@ function pickNext() {
     // Your pings always steer. An AI's ping only steers if the pinged seat hasn't spoken in the
     // last 3 turns, so two AIs can't @ each other back and forth forever.
     const recent = log.filter(m => m.id && m.id !== 'div').slice(-3).map(m => m.id);
-    const pinged = mentions(last.text).filter(s => canSpeak(s) && s.id !== last.id && (!last.id || !recent.includes(s.id)));
+    const pinged = mentions(last.text).filter(s => canSpeak(s) && s.id !== last.id && (!last.id || !recent.includes(s.id)) && !(fromGuest(last) && isPrivate(s)));
     if (pinged.length) return pinged[0];
   }
   const all = active();
@@ -949,8 +949,9 @@ async function handleInput(text, who, files, take = () => {}) {
     if (!target || !active().some(s => s.id === target)) target = active()[0]?.id;
     replyers = target ? [seatOf(target)] : [];
   } else {
-    replyers = mentions(text);
-    if (!replyers.length) replyers = active();
+    const guestMsg = room.role === 'host' && who !== me() && !String(who).endsWith(' via MCP');
+    replyers = mentions(text).filter(s => !(guestMsg && isPrivate(s)));
+    if (!replyers.length) replyers = active().filter(s => !(guestMsg && isPrivate(s)));
   }
   running = true; render();
   for (const s of replyers) { if (!running) break; if (canSpeak(s)) await ask(s.id); }
@@ -1118,7 +1119,7 @@ function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
     <span class="mini">${esc(s.letter)}</span><b>${handleHtml(s)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
-    <span class="perm"><label title="Let rooms use this model. Off keeps it on your PC as a private delegation worker."><input type="checkbox" data-share data-pid="${esc(s.id)}"${shareOf(s.id) ? ' checked' : ''}>Share</label>${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder && room.role !== 'guest' ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
+    <span class="perm"><label title="Off: friends in a room can't see, ping or get answers from this model. It stays your private delegation worker."><input type="checkbox" data-share data-pid="${esc(s.id)}"${shareOf(s.id) ? ' checked' : ''}>Share</label>${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder && room.role !== 'guest' ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
     <select data-id="${esc(s.id)}">${['director', 'manager', 'worker'].map(r =>
       `<option value="${esc(r)}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
   </div>`).join('');
@@ -1479,6 +1480,9 @@ function remoteSeats() {
 // Seats you turn Share off for never go into a room: they stay on your PC as private workers.
 const share = JSON.parse(localStorage.rtShare || '{}');
 const shareOf = id => share[id] !== false;
+const isPrivate = x => !x.owner && !shareOf(x.id);
+// A message typed by someone else in your room (not you, and not an MCP app acting as you).
+const fromGuest = m => m.id === null && m.who !== me() && !String(m.who).endsWith(' via MCP');
 const shareable = s => ({id: s.id, name: s.name, label: s.label || s.name, letter: s.letter, color: s.color, model: s.model, paid: s.paid,
   unavailable: s.unavailable || (off.has(s.id) ? 'turned off by its owner' : null)});
 function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: assignHandles(localSeats()).filter(x => shareOf(x.id)).map(shareable)}); }
@@ -1523,7 +1527,7 @@ function hostSync() {
   clearTimeout(room.syncTimer);
   room.syncTimer = setTimeout(() => roomSend({type: 'sync', topic, brief, mode, running, busy: [...busy], serving,
     log: log.slice(-80).map(e => e.id === 'sys' ? {...e, text: '(workspace result, kept on the host PC)'}
-      : {...e, files: undefined, actions: undefined, text: e.files ? `${e.text.slice(0, 7000)} [attached: ${e.files.map(f => f.name).join(', ').slice(0, 300)}]` : e.text.slice(0, 8000)}), seats: seats.map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
+      : {...e, files: undefined, actions: undefined, text: e.files ? `${e.text.slice(0, 7000)} [attached: ${e.files.map(f => f.name).join(', ').slice(0, 300)}]` : e.text.slice(0, 8000)}), seats: seats.filter(s => !isPrivate(s)).map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
 }
 
 function onRoomMessage(m) {
