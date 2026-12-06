@@ -44,6 +44,30 @@ fn conn_file() -> PathBuf {
     data_dir().join("mcp.json")
 }
 
+/// Write a file only its owner can read: the connection file holds the token. (Windows app-data folders
+/// are already private to the account.)
+fn write_private(path: &std::path::Path, data: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path) {
+            let _ = f.write_all(data.as_bytes());
+        }
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, data);
+    }
+}
+
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     getrandom::getrandom(&mut buf).expect("system random number generator");
@@ -134,8 +158,7 @@ pub fn start_server(app: tauri::AppHandle, pending: Arc<Pending>) {
         let Ok(server) = tiny_http::Server::http("127.0.0.1:0") else { return };
         let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
         let token = random_hex(24);
-        let _ = std::fs::create_dir_all(data_dir());
-        let _ = std::fs::write(conn_file(), json!({"port": port, "token": token}).to_string());
+        write_private(&conn_file(), &json!({"port": port, "token": token}).to_string());
         for mut req in server.incoming_requests() {
             let (app, pending, token) = (app.clone(), pending.clone(), token.clone());
             std::thread::spawn(move || {
