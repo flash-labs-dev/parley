@@ -393,11 +393,28 @@
   <div class="dlg-row"><button class="go" id="roomDone">Done</button></div>
 </dialog>
 
+<dialog id="mcpDlg" class="wide">
+  <h2>Connect apps (MCP)</h2>
+  <p>Let Claude Desktop, Claude Code or any other MCP app talk to your Parley table. They get seven tools: see the seats, ask a seat,
+     post to the team chat, read the chat, start or stop Auto, and wrap up. They can reach your friends' seats too when you host a room.
+     They cannot approve edits or commands, change keys, or touch your project folder. Those stay in Parley.</p>
+  <label class="found" style="border-top:0"><input type="checkbox" id="mcpOn"><b>Let other apps use Parley</b><span>Parley must be open for them to work</span></label>
+  <div class="sec">Claude Desktop</div>
+  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="go" id="mcpInstall">Add Parley to Claude Desktop</button></div>
+  <div class="note" id="mcpNote"></div>
+  <div class="sec">Other apps</div>
+  <p style="margin:0 0 6px">Claude Code: run this in a terminal.</p>
+  <div class="folder-row" style="grid-template-columns:1fr auto"><input class="field mono" id="mcpCmd" readonly><button class="small-btn" data-copyfield="mcpCmd">Copy</button></div>
+  <p style="margin:10px 0 6px">Any other app: add this server to its MCP settings.</p>
+  <div class="folder-row" style="grid-template-columns:1fr auto"><input class="field mono" id="mcpJson" readonly><button class="small-btn" data-copyfield="mcpJson">Copy</button></div>
+  <div class="dlg-row"><button class="go" id="mcpDone">Done</button></div>
+</dialog>
+
 <dialog id="keysDlg" class="wide">
   <h2>Keys &amp; models</h2>
   <p>Paste a key for any provider you use. Keys are saved in Windows Credential Manager on this PC and only ever go to their own provider.
      An environment variable with the name shown also works.</p>
-  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="small-btn" id="rescan">Scan this PC for AI tools</button><button class="small-btn" id="keysGuides">Setup guides</button></div>
+  <div class="dlg-row" style="justify-content:flex-start;margin-top:0"><button class="small-btn" id="rescan">Scan this PC for AI tools</button><button class="small-btn" id="keysGuides">Setup guides</button><button class="small-btn" id="keysMcp">Connect apps (MCP)</button></div>
   <div class="sec">API keys</div>
   <div id="keyRows"></div>
   <div class="sec">Add a seat</div>
@@ -742,7 +759,7 @@ async function steer() {
   const others = active().filter(o => o.id !== d.id).map(o => '@' + o.name).join(', ');
   used[d.id] = Math.max(0, (used[d.id] || 0) - 1);  // steering doesn't use up the director's turns
   await ask(d.id, {role: 'director', task:
-    `You are steering this discussion${topic ? ` on "${topic}"` : ''}. Read the chat so far. If people keep circling one point or ` +
+    `You are steering this discussion${topic ? ` on "${topic}"` : ''}. The chat so far:${NL}${NL}${transcript(20)}${NL}${NL}---${NL}If people keep circling one point or ` +
     `drifting into detail, move them on: name one new angle, question or sub-topic that hasn't been covered, and @ping one or two ` +
     `of ${others} to take it next. If it is going well, push it one step deeper instead. Don't add your own opinion. ` +
     `One or two short sentences, plain text.`}, 'steering');
@@ -764,6 +781,9 @@ async function runAuto() {
 }
 
 // ---- Wrap up: end an Auto round and have the director write one final recap
+// Tasks given to a seat as "work" (recaps, steering) reach it without the chat history, so they carry the discussion in their text.
+const transcript = (n = 40) => log.filter(m => m.id && m.id !== 'div' && m.id !== 'sys' && !m.error)
+  .slice(-n).map(m => `${m.who}: ${m.text}`).join(NL + NL).slice(-12000);
 let wrapping = false;
 async function wrapUp(who = me()) {
   if (wrapping) return;
@@ -781,7 +801,7 @@ async function wrapUp(who = me()) {
   // The recap doesn't count against the director's turn limit.
   used[d.id] = Math.max(0, (used[d.id] || 0) - 1);
   await ask(d.id, {role: 'director', task:
-    `The discussion is over. Write the final recap for the human${topic ? ` on the topic "${topic}"` : ''}: ` +
+    `The discussion is over. Here it is:${NL}${NL}${transcript()}${NL}${NL}---${NL}Write the final recap for the human${topic ? ` on the topic "${topic}"` : ''}: ` +
     `the main points each participant made (by handle), where they agreed and disagreed, and a clear conclusion or recommendation. ` +
     `Plain text, short paragraphs, under 220 words.`}, 'recap');
   wrapping = false;
@@ -1098,12 +1118,18 @@ function renderTeam() {
   $('#teamRows').innerHTML = seats.map(s => `<div class="team-row" style="--c:${s.color}">
     <span class="mini">${esc(s.letter)}</span><b>${handleHtml(s)}</b>
     <span class="mono model">${esc(s.model)}</span><span class="tier">${s.paid ? 'paid · 10' : 'free · 5'}</span>
-    <span class="perm">${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder && room.role !== 'guest' ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
+    <span class="perm"><label title="Let rooms use this model. Off keeps it on your PC as a private delegation worker."><input type="checkbox" data-share data-pid="${esc(s.id)}"${shareOf(s.id) ? ' checked' : ''}>Share</label>${['read', 'edit', 'run'].map(k => `<label title="${folder ? '' : 'Choose a project folder first (Project brief)'}"><input type="checkbox" data-perm="${k}" data-pid="${esc(s.id)}"${(perms[s.id] || {})[k] ? ' checked' : ''}${folder && room.role !== 'guest' ? '' : ' disabled'}>${k[0].toUpperCase() + k.slice(1)}</label>`).join('')}</span>
     <select data-id="${esc(s.id)}">${['director', 'manager', 'worker'].map(r =>
       `<option value="${esc(r)}"${roleOf(s.id) === r ? ' selected' : ''}>${r[0].toUpperCase() + r.slice(1)}</option>`).join('')}</select>
   </div>`).join('');
 }
 $('#teamRows').onchange = e => {
+  if (e.target.dataset.share !== undefined) {
+    share[e.target.dataset.pid] = e.target.checked;
+    localStorage.rtShare = JSON.stringify(share);
+    roomSendSeats();  // a guest's table changes straight away
+    return;
+  }
   if (e.target.dataset.perm) {
     const id = e.target.dataset.pid;
     perms[id] = {...(perms[id] || {}), [e.target.dataset.perm]: e.target.checked};
@@ -1450,9 +1476,12 @@ function remoteSeats() {
       label: r.label || r.name, ownerName: who.name}));
   });
 }
+// Seats you turn Share off for never go into a room: they stay on your PC as private workers.
+const share = JSON.parse(localStorage.rtShare || '{}');
+const shareOf = id => share[id] !== false;
 const shareable = s => ({id: s.id, name: s.name, label: s.label || s.name, letter: s.letter, color: s.color, model: s.model, paid: s.paid,
   unavailable: s.unavailable || (off.has(s.id) ? 'turned off by its owner' : null)});
-function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: assignHandles(localSeats()).map(shareable)}); }
+function roomSendSeats() { if (room.role === 'guest') roomSend({type: 'seats', seats: assignHandles(localSeats()).filter(x => shareOf(x.id)).map(shareable)}); }
 
 function remoteAsk(s, payload) {
   return new Promise(resolve => {
@@ -1745,6 +1774,118 @@ $('#keysGuides').onclick = () => { $('#keysDlg').close(); openGuides(); };
 $('#emptyGuides').onclick = openGuides;
 $('#emptyScan').onclick = () => scan(true);
 $('#emptyKeys').onclick = () => $('#keysBtn').click();
+
+// ---- MCP: other apps (Claude Desktop...) drive Parley through the local bridge (`parley --mcp`)
+let mcpInfo = {exe: '', forced: false, desktop_config: null};
+const mcpOn = () => mcpInfo.forced || localStorage.rtMcp === '1';
+const mcpReply = (id, result) => invoke('mcp_reply', {id, result});
+const viaMcp = () => `${me()} via MCP`;
+const seatByHandle = h => { const k = String(h || '').toLowerCase().replace(/^@/, '').trim();
+  return seats.find(x => x.name.toLowerCase() === k) || seats.find(x => (x.label || '').toLowerCase() === k); };
+const usable = x => x && !x.unavailable && !off.has(x.id);
+const line = m => m.id === 'div' ? `-- ${m.text}` : `${m.who}${m.role ? ` (${m.role})` : ''}: ${m.text}`;
+const fail = t => { throw new Error(t); };
+
+async function mcpTool(tool, a) {
+  const handles = () => seats.filter(usable).map(x => '@' + x.name).join(', ') || '(no seats yet)';
+  if (tool === 'parley_status') return JSON.stringify({
+    mode, running, topic: topic || null,
+    room: room.role ? {role: room.role, code: room.code, people: room.members.map(m => m.name + (m.host ? ' (host)' : ''))} : null,
+    seats: seats.map(x => ({handle: x.name, model: x.model, owner: x.ownerName || 'you', friends_seat: !!x.owner, role: roleOf(x.id),
+      available: usable(x), problem: x.unavailable || (off.has(x.id) ? 'turned off' : null), turns_left: left(x), shared_to_rooms: shareOf(x.id)})),
+  }, null, 2);
+  if (tool === 'parley_ask') {
+    const x = seatByHandle(a.seat), msg = String(a.message || '').slice(0, 8000);
+    if (!msg) fail('Give a message to send.');
+    if (!usable(x)) fail(`No available seat "${a.seat}". Seats: ${handles()}`);
+    if (room.role === 'guest' && !localSeats().some(l => l.id === x.id)) fail('That seat belongs to someone else in the room. Ask from the host\'s side.');
+    await dmSend(x.id, msg);
+    const e = (dms[x.id] || []).at(-1);
+    if (!e || e.error) fail(e ? e.text : 'No reply.');
+    return e.text;
+  }
+  if (tool === 'parley_post') {
+    const msg = String(a.message || '').slice(0, 2000);
+    if (!msg) fail('Give a message to post.');
+    if (room.role === 'guest') { roomSend({type: 'chat', text: msg}); return 'Sent to the room. The host runs the table.'; }
+    const idx = log.length, p = handleInput(msg, viaMcp());
+    if (mode === 'auto') { if (!running) return 'Started an Auto round. Read progress with parley_read.'; return 'Posted into the running Auto round.'; }
+    await p;
+    const got = log.slice(idx).filter(m => m.id && m.id !== 'div' && m.id !== 'sys').map(line);
+    return got.length ? got.join('\n\n') : '(no replies)';
+  }
+  if (tool === 'parley_read') {
+    const n = Math.min(100, Math.max(1, Number.isInteger(a.last) ? a.last : 20));
+    const from = Number.isInteger(a.since) ? Math.max(0, a.since) : Math.max(0, log.length - n);
+    return JSON.stringify({cursor: log.length, messages: log.slice(from).filter(m => m.id !== 'sys').map(line)}, null, 2);
+  }
+  if (tool === 'parley_start_auto') {
+    const t = String(a.topic || '').slice(0, 500);
+    if (!t) fail('Give a topic.');
+    if (room.role === 'guest') fail('Only the room\'s host can start a round.');
+    if (running) fail('A round is already running. Stop it first.');
+    if (!seats.filter(usable).length) fail('There are no seats at the table yet.');
+    mode = 'auto'; render(); handleInput(t, viaMcp());
+    return `Started Auto on "${t}". Read progress with parley_read.`;
+  }
+  if (tool === 'parley_stop') {
+    if (room.role === 'guest') { guestControl('stop'); return 'Asked the host to stop the round.'; }
+    $('#stop').click(); return 'Stopped.';
+  }
+  if (tool === 'parley_wrap_up') {
+    if (room.role === 'guest') { guestControl('wrap'); return 'Asked the host to wrap up. Read the recap with parley_read.'; }
+    if (mode !== 'auto') fail('Wrap up works in Auto mode.');
+    await wrapUp(me());
+    const r = [...log].reverse().find(m => m.role === 'recap');
+    return r ? r.text : '(no recap was written)';
+  }
+  fail('Unknown tool ' + tool);
+}
+window.__TAURI__.event.listen('mcp-call', async e => {
+  const {id, tool, args} = e.payload || {};
+  if (!id) return;
+  if (!mcpOn()) return mcpReply(id, {ok: false, error: 'Parley\'s MCP access is switched off. Turn it on in Parley under Keys → Connect apps (MCP).'});
+  try { mcpReply(id, {ok: true, text: await mcpTool(tool, args || {})}); }
+  catch (err) { mcpReply(id, {ok: false, error: String((err && err.message) || err)}); }
+});
+
+// ---- Connect apps screen
+const q = x => '"' + x.replace(/"/g, '\\"') + '"';
+function showMcp() {
+  $('#mcpOn').checked = mcpOn(); $('#mcpOn').disabled = mcpInfo.forced;
+  $('#mcpCmd').value = `claude mcp add parley -- ${q(mcpInfo.exe)} --mcp`;
+  $('#mcpJson').value = JSON.stringify({parley: {command: mcpInfo.exe, args: ['--mcp']}});
+  $('#mcpInstall').disabled = !mcpInfo.desktop_config;
+  $('#mcpInstall').textContent = 'Add Parley to Claude Desktop';
+  $('#mcpNote').classList.remove('bad');
+  $('#mcpNote').textContent = mcpInfo.desktop_config ? '' : 'Claude Desktop wasn\'t found on this PC. Use the settings below for other apps.';
+  $('#mcpDlg').showModal();
+}
+$('#keysMcp').onclick = () => { $('#keysDlg').close(); invoke('mcp_info').then(i => { mcpInfo = i; showMcp(); }); };
+$('#mcpDone').onclick = () => $('#mcpDlg').close();
+$('#mcpOn').onchange = e => { localStorage.rtMcp = e.target.checked ? '1' : '0'; };
+$('#mcpDlg').onclick = e => {
+  const c = e.target.closest('[data-copyfield]'); if (!c) return;
+  navigator.clipboard.writeText($('#' + c.dataset.copyfield).value).then(() => { c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'Copy'; }, 1500); });
+};
+let installArmed = false;
+$('#mcpInstall').onclick = async () => {
+  if (!installArmed) {   // one click to arm, a second to confirm: this edits another app's settings file
+    installArmed = true;
+    $('#mcpInstall').textContent = 'Click again to confirm';
+    $('#mcpNote').textContent = `This adds Parley to ${mcpInfo.desktop_config}. Everything else in that file is kept, and a backup is saved next to it.`;
+    setTimeout(() => { installArmed = false; if (!$('#mcpInstall').disabled) $('#mcpInstall').textContent = 'Add Parley to Claude Desktop'; }, 8000);
+    return;
+  }
+  installArmed = false;
+  try {
+    const path = await invoke('mcp_install_desktop');
+    localStorage.rtMcp = '1'; $('#mcpOn').checked = true;
+    $('#mcpInstall').textContent = 'Added';
+    $('#mcpNote').textContent = `Added. Restart Claude Desktop to see Parley's tools, and keep Parley open while you use them. (${path})`;
+  } catch (err) { $('#mcpInstall').textContent = 'Add Parley to Claude Desktop'; $('#mcpNote').classList.add('bad'); $('#mcpNote').textContent = String(err); }
+};
+invoke('mcp_info').then(i => { mcpInfo = i; }).catch(() => {});
 
 roomInit();
 reload().then(() => scan(false));

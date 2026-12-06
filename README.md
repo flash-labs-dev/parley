@@ -22,8 +22,13 @@ Parley is a small desktop app that seats your AI models around one table. Let th
 - **Live replies:** API seats stream their answer in as they write it, and **Stop** cancels a reply mid-sentence (what arrived so far is kept). Command-line seats (Claude, Codex, OpenCode) answer in one piece.
 - **Tokens and cost:** each seat shows the tokens it used this session, with a running total in the top bar. Cost appears where it is known: when the provider reports it (OpenRouter does), or for a paid seat on a model with a public price. Free-tier seats show tokens only.
 - **Files and screenshots:** drop files or images on the message box, paste them, or press **Attach**. They show as chips before you send. Text files (up to 200 KB) go to the models as content. PNG, JPEG, GIF and WebP images (up to 4 MB) go to seats that take image input. A seat that can't see images (the command-line seats, and models whose provider refuses images, such as Groq's gpt-oss) answers from the text, and the chat says so under its reply. Image data isn't kept in saved sessions, only the file name.
+- **Share:** each seat has a Share switch under Team. Turn it off to keep a model on your PC as a private worker that rooms never see.
 - **Save** writes the transcript to your Downloads folder as Markdown.
 - **Rooms:** share a code and up to 4 friends bring their own models to your table.
+
+## Use it from Claude Desktop
+
+Parley can be an MCP server, so Claude Desktop, Claude Code or any MCP app can ask your seats questions, post to the team chat, run an Auto round and fetch the recap, including friends' seats in a room you host. Turn it on under **Keys → Connect apps (MCP)**. See [docs/MCP.md](docs/MCP.md).
 
 ## First launch
 

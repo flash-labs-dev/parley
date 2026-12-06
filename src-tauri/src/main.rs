@@ -982,6 +982,8 @@ fn save(md: String) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+mod mcp;
+
 fn main() {
     // `parley --api <provider> <model>` lists the provider's models and asks one question through it.
     let args: Vec<String> = env::args().collect();
@@ -1023,8 +1025,16 @@ fn main() {
         handles.into_iter().for_each(|h| { let _ = h.join(); });
         return;
     }
+    // `parley --mcp` is the stdio bridge an MCP client (Claude Desktop...) launches; it never opens the app.
+    if env::args().any(|a| a == "--mcp") {
+        mcp::run_bridge();
+        return;
+    }
+    let pending = std::sync::Arc::new(mcp::Pending(Default::default()));
     tauri::Builder::default()
-        .setup(|app| {
+        .manage(pending.clone())
+        .setup(move |app| {
+            mcp::start_server(app.handle().clone(), pending.clone());
             // PARLEY_POS=x,y places the window at a fixed spot (handy on multi-monitor setups).
             if let Some((x, y)) = env::var("PARLEY_POS").ok().and_then(|p| {
                 let (x, y) = p.split_once(',')?;
@@ -1040,7 +1050,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             seats, say, save, providers, set_key, list_models, detect, list_files, read_file, write_file, run_command,
-            stop_stream, session_save, sessions, session_load
+            stop_stream, session_save, sessions, session_load, mcp::mcp_reply, mcp::mcp_info, mcp::mcp_install_desktop
         ])
         .run(tauri::generate_context!())
         .expect("error while running Parley");

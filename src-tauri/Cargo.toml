@@ -2,7 +2,7 @@
 name = "parley"
 description = "Several AI models in one room: chat, group threads, and a director-manager-worker delegation chain."
 license = "MIT"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 
 [build-dependencies]
@@ -15,6 +15,8 @@ serde_json = "1"
 ureq = { version = "2", features = ["json"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tiny_http = "0.12"
+getrandom = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
