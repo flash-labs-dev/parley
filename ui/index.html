@@ -933,14 +933,14 @@ async function handleInput(text, who, files, take = () => {}) {
   if (busy.size && mode !== 'auto') return;
   if (!text) { if (mode === 'auto' && !running && topic) { log.push({id: 'div', text: `Auto · ${clock()}`}); runAuto(); } return; }
   const guestOrigin = room.role === 'host' && who !== me() && !String(who).endsWith(' via MCP');
-  const asRound = p => { guestRound = guestOrigin; return p.finally(() => { guestRound = false; }); };
-  if (mode === 'chain') { if (running) return; take(); return asRound(runChain(text, who, files)); }
+  const asRound = fn => { guestRound = guestOrigin; return fn().finally(() => { guestRound = false; }); };  // set the flag BEFORE the round starts picking seats
+  if (mode === 'chain') { if (running) return; take(); return asRound(() => runChain(text, who, files)); }
   take();
   if (mode === 'auto' && !running) {
     topic = text;
     log.push({id: 'div', text: `Auto · ${clock()}`});
     if (files) log.push({id: null, who, text, time: clock(), files});  // so the models see the attachments
-    return asRound(runAuto());
+    return asRound(() => runAuto());
   }
   if (!topic) topic = text;
   log.push({id: null, who, text, time: clock(), files});
