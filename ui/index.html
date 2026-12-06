@@ -461,7 +461,8 @@ const off = new Set(JSON.parse(localStorage.rtOff || '["ollama"]'));  // local m
 const roles = Object.assign({claude: 'director', codex: 'manager', opencode: 'manager'}, JSON.parse(localStorage.rtRoles2 || '{}'));
 const roleOf = id => roles[id] || 'worker';
 
-const active = () => seats.filter(s => !s.unavailable && !off.has(s.id));
+let guestRound = false;  // true while a round started by a friend's message is running
+const active = () => seats.filter(s => !s.unavailable && !off.has(s.id) && !(guestRound && !s.owner && share[s.id] === false));
 const seatOf = id => seats.find(s => s.id === id);
 const cap = s => s.paid ? 10 : 5;
 const left = s => cap(s) - (used[s.id] || 0);
@@ -931,13 +932,15 @@ async function send() {
 async function handleInput(text, who, files, take = () => {}) {
   if (busy.size && mode !== 'auto') return;
   if (!text) { if (mode === 'auto' && !running && topic) { log.push({id: 'div', text: `Auto · ${clock()}`}); runAuto(); } return; }
-  if (mode === 'chain') { if (running) return; take(); return runChain(text, who, files); }
+  const guestOrigin = room.role === 'host' && who !== me() && !String(who).endsWith(' via MCP');
+  const asRound = p => { guestRound = guestOrigin; return p.finally(() => { guestRound = false; }); };
+  if (mode === 'chain') { if (running) return; take(); return asRound(runChain(text, who, files)); }
   take();
   if (mode === 'auto' && !running) {
     topic = text;
     log.push({id: 'div', text: `Auto · ${clock()}`});
     if (files) log.push({id: null, who, text, time: clock(), files});  // so the models see the attachments
-    return runAuto();
+    return asRound(runAuto());
   }
   if (!topic) topic = text;
   log.push({id: null, who, text, time: clock(), files});
@@ -1526,7 +1529,8 @@ async function answerAsk(m) {
 function hostSync() {
   clearTimeout(room.syncTimer);
   room.syncTimer = setTimeout(() => roomSend({type: 'sync', topic, brief, mode, running, busy: [...busy], serving,
-    log: log.slice(-80).map(e => e.id === 'sys' ? {...e, text: '(workspace result, kept on the host PC)'}
+    log: log.slice(-80).map(e => e.id && e.id !== 'sys' && e.id !== 'div' && seatOf(e.id) && isPrivate(seatOf(e.id))
+      ? {id: 'sys', who: 'Parley', time: e.time, text: '(a private worker spoke; kept on the host PC)', keep: true} : e).map(e => e.keep ? e : e.id === 'sys' ? {...e, text: '(workspace result, kept on the host PC)'}
       : {...e, files: undefined, actions: undefined, text: e.files ? `${e.text.slice(0, 7000)} [attached: ${e.files.map(f => f.name).join(', ').slice(0, 300)}]` : e.text.slice(0, 8000)}), seats: seats.filter(s => !isPrivate(s)).map(s => ({...shareable(s), role: roleOf(s.id), left: left(s), cap: cap(s)}))}), 250);
 }
 
